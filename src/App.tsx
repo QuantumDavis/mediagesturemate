@@ -11,6 +11,8 @@ type MouseOverrideStatus = { enabled: boolean; active: boolean; supported: boole
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm';
 
+const NODE_NAMES = ["Wrist", "Thumb CMC", "Thumb MCP", "Thumb IP", "Thumb tip", "Index MCP", "Index PIP", "Index DIP", "Index tip", "Middle MCP", "Middle PIP", "Middle DIP", "Middle tip", "Ring MCP", "Ring PIP", "Ring DIP", "Ring tip", "Pinky MCP", "Pinky PIP", "Pinky DIP", "Pinky tip"];
+
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -74,6 +76,17 @@ export default function App() {
   const [pinchClickEnabled, setPinchClickEnabled] = useState(false);
   const [aslGuard, setAslGuard] = useState(false);
   const [keyboardOverlay, setKeyboardOverlay] = useState(false);
+  const [stillPhoto, setStillPhoto] = useState<string|null>(null);
+  const lastHandRef = useRef<HandLandmark[]|null>(null);
+  const [boneFrom, setBoneFrom] = useState(0);
+  const [boneTo, setBoneTo] = useState(8);
+  const [customBones, setCustomBones] = useState<[number,number][]>(() => { try { return JSON.parse(localStorage.getItem('mediagesturemate.bones.v1') ?? 'null') ?? BONES; } catch { return BONES; } });
+  const customBonesRef = useRef<[number,number][]>(BONES); customBonesRef.current = customBones;
+  const [removedJoints, setRemovedJoints] = useState<number[]>(() => { try { return JSON.parse(localStorage.getItem('mediagesturemate.removedJoints.v1') ?? '[]'); } catch { return []; } });
+  const removedJointsRef = useRef<number[]>([]); removedJointsRef.current = removedJoints;
+  const [insertedJoints, setInsertedJoints] = useState<{id:number;parent:number;name:string}[]>(() => { try { return JSON.parse(localStorage.getItem('mediagesturemate.insertedJoints.v1') ?? '[]'); } catch { return []; } });
+  const [selectedNode, setSelectedNode] = useState(8);
+  const [nodeDefinitions, setNodeDefinitions] = useState<Record<number,string>>(() => { try { return JSON.parse(localStorage.getItem('mediagesturemate.nodes.v1') ?? '{}'); } catch { return {}; } });
   const [sliderReadout, setSliderReadout] = useState('Slider gesture idle: index+middle extended, move vertically.');
   const aslGuardRef = useRef(false); aslGuardRef.current = aslGuard;
   const smoothPointerRef = useRef<{x:number;y:number}|null>(null);
@@ -245,6 +258,35 @@ export default function App() {
     setDesktopMessage(`Progressive training for "${definition.name}": hold the pose steady for 15 more samples. They fold into its existing ${definition.sampleCount ?? 15} samples.`);
   }
 
+
+  function captureStillTemplate() {
+    const video = videoRef.current;
+    const handNow = lastHandRef.current;
+    if (!video || !handNow) { setDesktopMessage('No hand in frame — hold the pose, then capture the still.'); return; }
+    if (desktopArmedRef.current) { setDesktopMessage('Disarm desktop control before capturing a template still.'); return; }
+    // Still photo becomes the template's origination: the frame is kept
+    // as the visual origin and its hand structure becomes the template.
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 640; canvas.height = video.videoHeight || 480;
+    const ctx = canvas.getContext('2d'); if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const photo = canvas.toDataURL('image/jpeg', 0.85);
+    setStillPhoto(photo);
+    try { localStorage.setItem('mediagesturemate.stillTemplate.v1', photo); } catch { /* photo too large to persist; template still saves */ }
+    const template = describeHand(handNow, selectedJoints);
+    if (!template) { setDesktopMessage('Still captured, but hand structure was not valid enough to originate a template.'); return; }
+    const definition: GestureDefinition = {
+      id: `still-${Date.now()}`, name: gestureName.trim() || 'Still-photo form',
+      template, joints: [...selectedJoints], sampleCount: 1,
+      actions: gestureActions.length ? gestureActions : [{ type: 'click', button: 'left' }],
+      holdMs: 300, cooldownMs: 1200, enabled: true, createdAt: Date.now(),
+    };
+    const next = [...gestureDefinitions, definition];
+    setGestureDefinitions(next);
+    localStorage.setItem('mediagesturemate.gestures.v1', JSON.stringify(next));
+    setDesktopMessage(`Still photo captured — template "${definition.name}" originated from it. Train +15 to deepen recognition.`);
+  }
+
   function cancelCalibration() {
     trainingTargetRef.current = null;
     calibrationActiveRef.current = false;
@@ -372,6 +414,7 @@ export default function App() {
       setProjectedCursor({ x: rangeX, y: rangeY });
     }
     const structure = recognizeHandStructure(hand as HandLandmark[]);
+    lastHandRef.current = hand as HandLandmark[];
     const descriptor = structure && structure.validity >= 0.5 ? describeHand(hand as HandLandmark[]) : null;
     const calibrationDescriptor = describeHand(hand as HandLandmark[], calibrationJointsRef.current);
 
@@ -542,7 +585,7 @@ export default function App() {
       setStructureReadout(structure ? `${structure.extendedCount} fingers extended · structure ${Math.round(structure.validity*100)}% · curl ${structure.fingers.map(f=>f.curl.toFixed(1)).join('/')}` : 'structure unrecognized');
       setConfidence(Math.round(handScore * 100));
     }
-    const links = BONES;
+    const links = customBonesRef.current.filter(([a,b]) => !removedJointsRef.current.includes(a) && !removedJointsRef.current.includes(b));
     // Draw every detected hand in the operating window; primary hand drives
     // control logic above, both hands render with handedness labels.
     const allHands = results.landmarks ?? [];
@@ -572,6 +615,7 @@ export default function App() {
         ctx.lineTo(h[b].x * canvas.width, h[b].y * canvas.height); ctx.stroke();
       }
       h.forEach((p, joint) => {
+        if (removedJointsRef.current.includes(joint)) return;
         const jointAssigned = assigned.has(joint);
         // Node assignation, always defined: every joint node is ringed
         // and numbered on the display, assigned nodes bright, the rest
@@ -894,6 +938,50 @@ export default function App() {
               {gestureDefinitions.map(definition => <div className="saved-gesture" key={definition.id}><label><input type="checkbox" checked={definition.enabled} onChange={event => toggleGestureEnabled(definition.id, event.target.checked)} /><span><b>{definition.name}</b><small>{definition.actions.map(describeAction).join(' → ')} · {definition.joints ? `${definition.joints.length} joints assigned` : 'full 21-joint structure'} · {definition.sampleCount ?? 15} samples</small></span></label><button className="secondary-button" disabled={!cameraOn || desktopArmed || calibrationActive} onClick={() => beginTraining(definition)}>Train +15</button><button className="remove-action" onClick={() => deleteGesture(definition.id)} aria-label={`Delete ${definition.name}`}>×</button></div>)}
             </div>
           </div>
+        </div>
+      </section>
+
+
+      <section className="panel">
+        <div className="control-card">
+          <div className="control-card-title"><Hand size={17}/><b>Bone / joint node definitions</b></div>
+          <p>Each of the 21 nodes is defined by name and bone chain. Select a node, assign its role; definitions persist and the display rings/numbers match this table.</p>
+          <div className="joint-grid">
+            {NODE_NAMES.map((name, joint) => <button key={joint} type="button" title={name} className={selectedNode === joint ? 'joint-cell on' : 'joint-cell'} onClick={() => setSelectedNode(joint)}>{joint}</button>)}
+          </div>
+          <div className="mini-status">Node {selectedNode}: <b>{NODE_NAMES[selectedNode]}</b> · chain {selectedNode === 0 ? 'Wrist (palm frame origin)' : ['Thumb','Index','Middle','Ring','Pinky'][Math.floor((selectedNode - 1) / 4)]} · role: {nodeDefinitions[selectedNode] ?? 'unassigned'}</div>
+          <div className="shortcut-buttons">
+            {['control','anchor','trigger','slider','rest','ignore'].map(role => <button key={role} className="secondary-button" onClick={() => { const next = { ...nodeDefinitions, [selectedNode]: role }; setNodeDefinitions(next); localStorage.setItem('mediagesturemate.nodes.v1', JSON.stringify(next)); }}>Assign: {role}</button>)}
+          </div>
+          <div className="mini-status">{Object.keys(nodeDefinitions).length}/21 nodes defined.</div>
+          <div className="mini-status"><b>Skeleton structure editor</b> — {customBones.length} bones · {21 - removedJoints.length} joints active · {insertedJoints.length} inserted</div>
+          <div className="shortcut-buttons">
+            <select className="type-test" aria-label="Bone from node" value={boneFrom} onChange={e => setBoneFrom(Number(e.target.value))}>{NODE_NAMES.map((n,i) => <option key={i} value={i}>{i} {n}</option>)}</select>
+            <select className="type-test" aria-label="Bone to node" value={boneTo} onChange={e => setBoneTo(Number(e.target.value))}>{NODE_NAMES.map((n,i) => <option key={i} value={i}>{i} {n}</option>)}</select>
+          </div>
+          <div className="shortcut-buttons">
+            <button className="secondary-button" disabled={boneFrom === boneTo || customBones.some(([a,b]) => (a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))} onClick={() => { const next=[...customBones,[boneFrom,boneTo] as [number,number]]; setCustomBones(next); localStorage.setItem('mediagesturemate.bones.v1', JSON.stringify(next)); }}>Insert bone {boneFrom}–{boneTo}</button>
+            <button className="secondary-button" disabled={!customBones.some(([a,b]) => (a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))} onClick={() => { const next=customBones.filter(([a,b]) => !((a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))); setCustomBones(next); localStorage.setItem('mediagesturemate.bones.v1', JSON.stringify(next)); }}>Remove bone {boneFrom}–{boneTo}</button>
+            <button className="secondary-button" onClick={() => { const next=[...insertedJoints,{id:21+insertedJoints.length,parent:selectedNode,name:`Custom joint on ${NODE_NAMES[selectedNode]}`}]; setInsertedJoints(next); localStorage.setItem('mediagesturemate.insertedJoints.v1', JSON.stringify(next)); }}>Insert joint on node {selectedNode}</button>
+            <button className="secondary-button" disabled={removedJoints.includes(selectedNode)} onClick={() => { const next=[...removedJoints,selectedNode]; setRemovedJoints(next); localStorage.setItem('mediagesturemate.removedJoints.v1', JSON.stringify(next)); }}>Remove joint {selectedNode}</button>
+            <button className="secondary-button" disabled={!removedJoints.includes(selectedNode)} onClick={() => { const next=removedJoints.filter(j=>j!==selectedNode); setRemovedJoints(next); localStorage.setItem('mediagesturemate.removedJoints.v1', JSON.stringify(next)); }}>Restore joint {selectedNode}</button>
+            <button className="secondary-button" onClick={() => { setCustomBones(BONES); setRemovedJoints([]); setInsertedJoints([]); localStorage.removeItem('mediagesturemate.bones.v1'); localStorage.removeItem('mediagesturemate.removedJoints.v1'); localStorage.removeItem('mediagesturemate.insertedJoints.v1'); }}>Reset skeleton</button>
+          </div>
+          {insertedJoints.map(j => <div className="mini-status" key={j.id}>Inserted joint {j.id}: {j.name} <button className="remove-action" aria-label={`Remove inserted joint ${j.id}`} onClick={() => { const next=insertedJoints.filter(x=>x.id!==j.id); setInsertedJoints(next); localStorage.setItem('mediagesturemate.insertedJoints.v1', JSON.stringify(next)); }}>×</button></div>)}
+          {removedJoints.length > 0 && <div className="mini-status">Removed joints: {removedJoints.join(', ')} (hidden on display, excluded from bones)</div>}
+
+        </div>
+        <div className="control-card">
+          <div className="control-card-title"><Activity size={17}/><b>Recognition forms training</b></div>
+          <p>Train the application to recognize named hand forms. Pick a form, hold it steady, capture 15 samples; recognition then matches it live at 82%+. Training is observational while disarmed.</p>
+          <div className="shortcut-buttons">
+            {['Open palm','Fist','Pinch','Point','Slider pose','Flat swipe-rest'].map(form => <button key={form} className="secondary-button" disabled={!cameraOn || desktopArmed || calibrationActive} onClick={() => { setGestureName(form); setGestureActions([{ type: 'click', button: 'left' }]); }}>{form}</button>)}
+          </div>
+          <div className="mini-status">Selected form: <b>{gestureName}</b> — then use Start 15-sample calibration above. Saved forms appear in Recognition status with Train +15 to deepen recognition.</div>
+          <div className="mini-status">Live structure: {structureReadout}</div>
+          <button className="secondary-button" disabled={!cameraOn || desktopArmed} onClick={captureStillTemplate}>Capture still photo as template origination</button>
+          {stillPhoto && <img src={stillPhoto} alt="Captured still-photo template origin" style={{maxWidth:'100%',borderRadius:8,marginTop:8}} />}
+          <div className="mini-status">The still is the template's origin: its hand structure seeds recognition for the selected form; Train +15 folds live samples into it.</div>
         </div>
       </section>
 
