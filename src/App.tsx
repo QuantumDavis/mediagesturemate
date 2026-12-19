@@ -76,6 +76,7 @@ export default function App() {
   const [pinchClickEnabled, setPinchClickEnabled] = useState(false);
   const [aslGuard, setAslGuard] = useState(false);
   const [keyboardOverlay, setKeyboardOverlay] = useState(false);
+  const [displayHeight, setDisplayHeight] = useState(400);
   const [stillPhoto, setStillPhoto] = useState<string|null>(null);
   const lastHandRef = useRef<HandLandmark[]|null>(null);
   const [boneFrom, setBoneFrom] = useState(0);
@@ -869,7 +870,7 @@ export default function App() {
       <section className="workspace-grid">
         <div className="panel camera-panel">
           <div className="panel-head"><div><span className="panel-kicker">LIVE INPUT</span><h3>Camera preview</h3></div><div className={`status ${cameraOn ? 'on' : ''}`}><i/>{cameraOn ? 'CAMERA ON' : 'CAMERA OFF'}</div></div>
-          <div className="preview-wrap">
+          <div className="preview-wrap" style={{ height: displayHeight, resize: 'vertical', overflow: 'hidden', minHeight: 220, maxHeight: 900 }}>
             <video ref={videoRef} className="camera-video" muted playsInline />
             <canvas ref={canvasRef} className="landmark-canvas" />
             {!cameraOn && <div className="preview-empty"><div className="camera-icon"><CameraOff size={27}/></div><b>Camera is paused</b><span>Start the camera to begin local hand tracking.</span></div>}
@@ -883,6 +884,51 @@ export default function App() {
               </>}
             </div>}
           </div>
+      <section className="panel joint-bone-interface">
+        <div className="control-card">
+          <div className="control-card-title"><Hand size={17}/><b>Bone / joint node definitions</b></div>
+          <p>Each of the 21 nodes is defined by name and bone chain. Select a node, assign its role; definitions persist and the display rings/numbers match this table.</p>
+          <div className="joint-grid">
+            {NODE_NAMES.map((name, joint) => <button key={joint} type="button" title={name} className={selectedNode === joint ? 'joint-cell on' : 'joint-cell'} onClick={() => setSelectedNode(joint)}>{joint}</button>)}
+          </div>
+          <div className="mini-status">Node {selectedNode}: <b>{NODE_NAMES[selectedNode]}</b> · chain {selectedNode === 0 ? 'Wrist (palm frame origin)' : ['Thumb','Index','Middle','Ring','Pinky'][Math.floor((selectedNode - 1) / 4)]} · role: {nodeDefinitions[selectedNode] ?? 'unassigned'}</div>
+          <div className="shortcut-buttons">
+            {['control','anchor','trigger','slider','rest','ignore'].map(role => <button key={role} className="secondary-button" onClick={() => { const next = { ...nodeDefinitions, [selectedNode]: role }; setNodeDefinitions(next); localStorage.setItem('mediagesturemate.nodes.v1', JSON.stringify(next)); }}>Assign: {role}</button>)}
+          </div>
+          <div className="mini-status">{Object.keys(nodeDefinitions).length}/21 nodes defined.</div>
+          <div className="mini-status"><b>Skeleton structure editor</b> — {customBones.length} bones · {21 - removedJoints.length} joints active · {insertedJoints.length} inserted</div>
+          <div className="shortcut-buttons">
+            <select className="type-test" aria-label="Bone from node" value={boneFrom} onChange={e => setBoneFrom(Number(e.target.value))}>{NODE_NAMES.map((n,i) => <option key={i} value={i}>{i} {n}</option>)}</select>
+            <select className="type-test" aria-label="Bone to node" value={boneTo} onChange={e => setBoneTo(Number(e.target.value))}>{NODE_NAMES.map((n,i) => <option key={i} value={i}>{i} {n}</option>)}</select>
+          </div>
+          <div className="shortcut-buttons">
+            <button className="secondary-button" disabled={boneFrom === boneTo || customBones.some(([a,b]) => (a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))} onClick={() => { const next=[...customBones,[boneFrom,boneTo] as [number,number]]; setCustomBones(next); localStorage.setItem('mediagesturemate.bones.v1', JSON.stringify(next)); }}>Insert bone {boneFrom}–{boneTo}</button>
+            <button className="secondary-button" disabled={!customBones.some(([a,b]) => (a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))} onClick={() => { const next=customBones.filter(([a,b]) => !((a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))); setCustomBones(next); localStorage.setItem('mediagesturemate.bones.v1', JSON.stringify(next)); }}>Remove bone {boneFrom}–{boneTo}</button>
+            <button className="secondary-button" onClick={() => { const next=[...insertedJoints,{id:21+insertedJoints.length,parent:selectedNode,name:`Custom joint on ${NODE_NAMES[selectedNode]}`}]; setInsertedJoints(next); localStorage.setItem('mediagesturemate.insertedJoints.v1', JSON.stringify(next)); }}>Insert joint on node {selectedNode}</button>
+            <button className="secondary-button" disabled={removedJoints.includes(selectedNode)} onClick={() => { const next=[...removedJoints,selectedNode]; setRemovedJoints(next); localStorage.setItem('mediagesturemate.removedJoints.v1', JSON.stringify(next)); }}>Remove joint {selectedNode}</button>
+            <button className="secondary-button" disabled={!removedJoints.includes(selectedNode)} onClick={() => { const next=removedJoints.filter(j=>j!==selectedNode); setRemovedJoints(next); localStorage.setItem('mediagesturemate.removedJoints.v1', JSON.stringify(next)); }}>Restore joint {selectedNode}</button>
+            <button className="secondary-button" onClick={() => { setCustomBones(BONES); setRemovedJoints([]); setInsertedJoints([]); localStorage.removeItem('mediagesturemate.bones.v1'); localStorage.removeItem('mediagesturemate.removedJoints.v1'); localStorage.removeItem('mediagesturemate.insertedJoints.v1'); }}>Reset skeleton</button>
+          </div>
+          {insertedJoints.map(j => <div className="mini-status" key={j.id}>Inserted joint {j.id}: {j.name} <button className="remove-action" aria-label={`Remove inserted joint ${j.id}`} onClick={() => { const next=insertedJoints.filter(x=>x.id!==j.id); setInsertedJoints(next); localStorage.setItem('mediagesturemate.insertedJoints.v1', JSON.stringify(next)); }}>×</button></div>)}
+          {removedJoints.length > 0 && <div className="mini-status">Removed joints: {removedJoints.join(', ')} (hidden on display, excluded from bones)</div>}
+
+        </div>
+        <div className="control-card">
+          <div className="control-card-title"><Activity size={17}/><b>Recognition forms training</b></div>
+          <p>Train the application to recognize named hand forms. Pick a form, hold it steady, capture 15 samples; recognition then matches it live at 82%+. Training is observational while disarmed.</p>
+          <div className="shortcut-buttons">
+            {['Open palm','Fist','Pinch','Point','Slider pose','Flat swipe-rest'].map(form => <button key={form} className="secondary-button" disabled={!cameraOn || desktopArmed || calibrationActive} onClick={() => { setGestureName(form); setGestureActions([{ type: 'click', button: 'left' }]); }}>{form}</button>)}
+          </div>
+          <div className="mini-status">Selected form: <b>{gestureName}</b> — then use Start 15-sample calibration above. Saved forms appear in Recognition status with Train +15 to deepen recognition.</div>
+          <div className="mini-status">Live structure: {structureReadout}</div>
+          <button className="secondary-button" disabled={!cameraOn || desktopArmed} onClick={captureStillTemplate}>Capture still photo as template origination</button>
+          {stillPhoto && <img src={stillPhoto} alt="Captured still-photo template origin" style={{maxWidth:'100%',borderRadius:8,marginTop:8}} />}
+          <div className="mini-status">The still is the template's origin: its hand structure seeds recognition for the selected form; Train +15 folds live samples into it.</div>
+        </div>
+      </section>
+
+          <div className="mini-status">Interface display size: {displayHeight}px — drag the preview's bottom edge or use the slider.</div>
+          <input type="range" min={220} max={900} step={10} value={displayHeight} aria-label="Interface display height" onChange={e => setDisplayHeight(Number(e.target.value))} style={{width:'100%'}} />
           <div className="camera-actions"><button className="primary-button" onClick={cameraOn ? stopCamera : startCamera} disabled={modelLoading}>{cameraOn ? <><CameraOff size={16}/> Stop camera</> : <><Camera size={16}/> {modelLoading ? 'Loading tracker…' : 'Start camera'}</>}</button><button className="stop-button" onClick={stopCamera}><CircleStop size={16}/> Privacy pause</button></div>
           {cameraError && <p className="error-message">{cameraError}</p>}
           {!modelReady && <p className="fine-print">First launch downloads the hand-tracking model and runtime. Camera video is processed in this app and is not uploaded or recorded.</p>}
@@ -941,49 +987,6 @@ export default function App() {
         </div>
       </section>
 
-
-      <section className="panel">
-        <div className="control-card">
-          <div className="control-card-title"><Hand size={17}/><b>Bone / joint node definitions</b></div>
-          <p>Each of the 21 nodes is defined by name and bone chain. Select a node, assign its role; definitions persist and the display rings/numbers match this table.</p>
-          <div className="joint-grid">
-            {NODE_NAMES.map((name, joint) => <button key={joint} type="button" title={name} className={selectedNode === joint ? 'joint-cell on' : 'joint-cell'} onClick={() => setSelectedNode(joint)}>{joint}</button>)}
-          </div>
-          <div className="mini-status">Node {selectedNode}: <b>{NODE_NAMES[selectedNode]}</b> · chain {selectedNode === 0 ? 'Wrist (palm frame origin)' : ['Thumb','Index','Middle','Ring','Pinky'][Math.floor((selectedNode - 1) / 4)]} · role: {nodeDefinitions[selectedNode] ?? 'unassigned'}</div>
-          <div className="shortcut-buttons">
-            {['control','anchor','trigger','slider','rest','ignore'].map(role => <button key={role} className="secondary-button" onClick={() => { const next = { ...nodeDefinitions, [selectedNode]: role }; setNodeDefinitions(next); localStorage.setItem('mediagesturemate.nodes.v1', JSON.stringify(next)); }}>Assign: {role}</button>)}
-          </div>
-          <div className="mini-status">{Object.keys(nodeDefinitions).length}/21 nodes defined.</div>
-          <div className="mini-status"><b>Skeleton structure editor</b> — {customBones.length} bones · {21 - removedJoints.length} joints active · {insertedJoints.length} inserted</div>
-          <div className="shortcut-buttons">
-            <select className="type-test" aria-label="Bone from node" value={boneFrom} onChange={e => setBoneFrom(Number(e.target.value))}>{NODE_NAMES.map((n,i) => <option key={i} value={i}>{i} {n}</option>)}</select>
-            <select className="type-test" aria-label="Bone to node" value={boneTo} onChange={e => setBoneTo(Number(e.target.value))}>{NODE_NAMES.map((n,i) => <option key={i} value={i}>{i} {n}</option>)}</select>
-          </div>
-          <div className="shortcut-buttons">
-            <button className="secondary-button" disabled={boneFrom === boneTo || customBones.some(([a,b]) => (a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))} onClick={() => { const next=[...customBones,[boneFrom,boneTo] as [number,number]]; setCustomBones(next); localStorage.setItem('mediagesturemate.bones.v1', JSON.stringify(next)); }}>Insert bone {boneFrom}–{boneTo}</button>
-            <button className="secondary-button" disabled={!customBones.some(([a,b]) => (a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))} onClick={() => { const next=customBones.filter(([a,b]) => !((a===boneFrom&&b===boneTo)||(a===boneTo&&b===boneFrom))); setCustomBones(next); localStorage.setItem('mediagesturemate.bones.v1', JSON.stringify(next)); }}>Remove bone {boneFrom}–{boneTo}</button>
-            <button className="secondary-button" onClick={() => { const next=[...insertedJoints,{id:21+insertedJoints.length,parent:selectedNode,name:`Custom joint on ${NODE_NAMES[selectedNode]}`}]; setInsertedJoints(next); localStorage.setItem('mediagesturemate.insertedJoints.v1', JSON.stringify(next)); }}>Insert joint on node {selectedNode}</button>
-            <button className="secondary-button" disabled={removedJoints.includes(selectedNode)} onClick={() => { const next=[...removedJoints,selectedNode]; setRemovedJoints(next); localStorage.setItem('mediagesturemate.removedJoints.v1', JSON.stringify(next)); }}>Remove joint {selectedNode}</button>
-            <button className="secondary-button" disabled={!removedJoints.includes(selectedNode)} onClick={() => { const next=removedJoints.filter(j=>j!==selectedNode); setRemovedJoints(next); localStorage.setItem('mediagesturemate.removedJoints.v1', JSON.stringify(next)); }}>Restore joint {selectedNode}</button>
-            <button className="secondary-button" onClick={() => { setCustomBones(BONES); setRemovedJoints([]); setInsertedJoints([]); localStorage.removeItem('mediagesturemate.bones.v1'); localStorage.removeItem('mediagesturemate.removedJoints.v1'); localStorage.removeItem('mediagesturemate.insertedJoints.v1'); }}>Reset skeleton</button>
-          </div>
-          {insertedJoints.map(j => <div className="mini-status" key={j.id}>Inserted joint {j.id}: {j.name} <button className="remove-action" aria-label={`Remove inserted joint ${j.id}`} onClick={() => { const next=insertedJoints.filter(x=>x.id!==j.id); setInsertedJoints(next); localStorage.setItem('mediagesturemate.insertedJoints.v1', JSON.stringify(next)); }}>×</button></div>)}
-          {removedJoints.length > 0 && <div className="mini-status">Removed joints: {removedJoints.join(', ')} (hidden on display, excluded from bones)</div>}
-
-        </div>
-        <div className="control-card">
-          <div className="control-card-title"><Activity size={17}/><b>Recognition forms training</b></div>
-          <p>Train the application to recognize named hand forms. Pick a form, hold it steady, capture 15 samples; recognition then matches it live at 82%+. Training is observational while disarmed.</p>
-          <div className="shortcut-buttons">
-            {['Open palm','Fist','Pinch','Point','Slider pose','Flat swipe-rest'].map(form => <button key={form} className="secondary-button" disabled={!cameraOn || desktopArmed || calibrationActive} onClick={() => { setGestureName(form); setGestureActions([{ type: 'click', button: 'left' }]); }}>{form}</button>)}
-          </div>
-          <div className="mini-status">Selected form: <b>{gestureName}</b> — then use Start 15-sample calibration above. Saved forms appear in Recognition status with Train +15 to deepen recognition.</div>
-          <div className="mini-status">Live structure: {structureReadout}</div>
-          <button className="secondary-button" disabled={!cameraOn || desktopArmed} onClick={captureStillTemplate}>Capture still photo as template origination</button>
-          {stillPhoto && <img src={stillPhoto} alt="Captured still-photo template origin" style={{maxWidth:'100%',borderRadius:8,marginTop:8}} />}
-          <div className="mini-status">The still is the template's origin: its hand structure seeds recognition for the selected form; Train +15 folds live samples into it.</div>
-        </div>
-      </section>
 
       <section className="panel desktop-panel">
         <div className="panel-head"><div><span className="panel-kicker">NATIVE WINDOWS ACCESSIBILITY</span><h3>Desktop control</h3></div><div className={`status ${desktopArmed ? 'on' : ''}`}><i/>{desktopArmed ? 'ARMED' : 'DISARMED'}</div></div>
