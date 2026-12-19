@@ -884,7 +884,8 @@ export default function App() {
     <main className="main-content">
       <header className="topbar"><div><span className="eyebrow">WORKSPACE / CAMERA</span><h1>Gesture Studio</h1></div><div className="build-pill">DESKTOP CONTROLS PREVIEW <i/></div></header>
       <section className="intro"><div><h2>Your hands are the controller.</h2><p>Track a hand, map its position to the Windows pointer, and trigger controlled desktop actions after explicit activation.</p></div></section>
-      <section className="workspace-grid">
+      <nav className="mini-status">Interface regions: <a href="#region-input">1 · Input (camera + joint/bone)</a> · <a href="#region-recognition">2 · Recognition (define + train)</a> · <a href="#region-accessibility">3 · Accessibility (desktop control)</a></nav>
+      <section className="workspace-grid" id="region-input">
         <div className="panel camera-panel">
           <div className="panel-head"><div><span className="panel-kicker">LIVE INPUT</span><h3>Camera preview</h3></div><div className={`status ${cameraOn ? 'on' : ''}`}><i/>{cameraOn ? 'CAMERA ON' : 'CAMERA OFF'}</div></div>
           <div className="preview-wrap" style={{ height: displayHeight, resize: 'vertical', overflow: 'hidden', minHeight: 220, maxHeight: 900 }}>
@@ -956,7 +957,7 @@ export default function App() {
           <div className="panel next-panel"><span className="panel-kicker">SUPPORTED IN THIS BUILD</span><h3>Windows input bridge</h3><p>Pointer positioning, left/right/middle click, bounded scrolling, approved keyboard shortcuts, text entry, window switching, and media keys.</p><div className="progress-line"><i style={{width:'55%'}}/></div><small>UI Automation and drag-and-drop remain future work.</small></div>
         </div>
       </section>
-      <SectionBoundary name="Gesture builder"><section className="panel gesture-builder-panel">
+      <SectionBoundary name="Gesture builder"><section className="panel gesture-builder-panel" id="region-recognition">
         <div className="panel-head"><div><span className="panel-kicker">CALIBRATE · MAP · EXECUTE</span><h3>Gesture definitions and action sequences</h3></div><div className="status"><i/>{gestureDefinitions.length} SAVED</div></div>
         <div className="mini-status">Integrated accessibility modules retrieved: dynamic control · pinch drag-and-drop · vertical slider gesture · hovering keyboard · non-aggressive guard · ASL/video guard · swipe idle-REST. Sections are isolated — a fault in one reports in place and cannot block the others.</div>
         <p className="control-intro">Create a named hand pose, collect 15 calibration samples, and attach up to five actions. When desktop control is armed, holding a recognized pose above the match threshold for 850 ms runs its sequence automatically.</p>
@@ -991,7 +992,7 @@ export default function App() {
             <div className="mini-status">{calibrationActive ? `Captured ${calibrationCount} of 15 samples. Hold the same pose steady.` : 'Calibration is observational; it cannot execute actions.'}</div>
           </div>
           <div className="control-card">
-            <div className="control-card-title"><Activity size={17}/><b>2 · Recognition status</b></div>
+            <div className="control-card-title"><Activity size={17}/><b>2 · Recognition status</b></div><div className="mini-status">Region 2 population: pose definition, bone/joint combination, 15-sample calibration, still-photo origination (Region 1), saved forms library, Train +15 progressive training, live match readout.</div>
             <p>Matching uses the calibrated 21-point hand structure. The match threshold is 82%; the hand detector must also report at least 78% confidence.</p>
             <div className="recognition-readout"><b>{gestureMatchName}</b><span>{gestureMatchScore}% match</span></div>
             <div className="meter"><i style={{ width: `${gestureMatchScore}%` }}/></div>
@@ -1006,7 +1007,7 @@ export default function App() {
       </section></SectionBoundary>
 
 
-      <SectionBoundary name="Desktop control + accessibility"><section className="panel desktop-panel">
+      <SectionBoundary name="Desktop control + accessibility"><section className="panel desktop-panel" id="region-accessibility">
         <div className="panel-head"><div><span className="panel-kicker">NATIVE WINDOWS ACCESSIBILITY</span><h3>Desktop control</h3></div><div className={`status ${desktopArmed ? 'on' : ''}`}><i/>{desktopArmed ? 'ARMED' : 'DISARMED'}</div></div>
         <p className="control-intro">Arm only when you are ready for MediaGestureMate to affect other Windows applications. Start with manual tests; enable hand-driven pointer and pinch-click separately.</p>
         <div className="control-toolbar">
@@ -1020,7 +1021,7 @@ export default function App() {
         </div>
         <div className="control-grid">
           <div className="control-card">
-            <div className="control-card-title"><MousePointer2 size={17}/><b>Hand cursor</b></div>
+            <div className="mini-status">Region 3 population: hand cursor (dynamic control), pinch click/drag-and-drop, vertical slider gesture, hovering keyboard, media controls, non-aggressive + ASL/video guards, swipe idle-REST.</div><div className="control-card-title"><MousePointer2 size={17}/><b>Hand cursor</b></div>
             <p>Move your palm through the camera preview to move the Windows pointer. Requires a detected hand and 78% handedness confidence.</p>
             <button className="secondary-button" disabled={!cameraOn} onClick={() => { setPointerFollow(v => !v); setPointerStatus(pointerFollow ? 'Hand cursor off.' : desktopArmed ? 'Hand cursor enabled — hold your palm toward the camera.' : 'Hand cursor enabled but desktop control is not armed — arm it to move the Windows pointer.'); }}>{pointerFollow ? 'Pause hand cursor' : 'Enable hand cursor'}</button>
             <div className="mini-status">{pointerStatus}</div>
