@@ -190,6 +190,15 @@ fn gesture_click(button: String, double: bool, state: State<'_, ControlState>) -
 }
 
 #[tauri::command]
+fn gesture_drag(down: bool, state: State<'_, ControlState>) -> Result<(), String> {
+    require_gesture_allowed(&state)?;
+    #[cfg(target_os = "windows")]
+    { return windows_input::drag_phase(down); }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = down; Err("Native desktop control is available only on Windows.".to_string()) }
+}
+
+#[tauri::command]
 fn gesture_scroll(steps: i32, state: State<'_, ControlState>) -> Result<(), String> {
     require_gesture_allowed(&state)?;
     #[cfg(target_os = "windows")]
@@ -406,6 +415,10 @@ mod windows_input {
         send(&[event])
     }
 
+    pub fn drag_phase(down: bool) -> Result<(), String> {
+        send(&[mouse(if down { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP }, 0)])
+    }
+
     pub fn click(button: &str, double: bool) -> Result<(), String> {
         let (down, up) = match button {
             "left" => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
@@ -521,6 +534,7 @@ pub fn run() {
             desktop_type_text,
             gesture_move_pointer,
             gesture_click,
+            gesture_drag,
             gesture_scroll,
             gesture_shortcut,
             gesture_type_text
