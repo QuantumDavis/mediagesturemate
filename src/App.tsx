@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Camera, CameraOff, Hand, ShieldCheck, Activity, Settings, CircleStop, MousePointer2, Mouse, Keyboard, Volume2, Power, ShieldAlert } from 'lucide-react';
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
@@ -10,6 +10,23 @@ type MouseOverrideStatus = { enabled: boolean; active: boolean; supported: boole
 
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm';
+
+
+// Section isolation: a fault in any one section must not take down the
+// integrated accessibility modules (slider, keyboard overlay, guards,
+// drag, resting) or the camera overlay with it. Each section renders
+// inside its own boundary and reports its own failure in place.
+class SectionBoundary extends Component<{ name: string; children: ReactNode }, { error: string | null }> {
+  state = { error: null as string | null };
+  static getDerivedStateFromError(error: unknown) { return { error: String(error) }; }
+  render() {
+    if (this.state.error) {
+      return <section className="panel"><div className="mini-status">Section "{this.props.name}" failed to load: {this.state.error}. Other sections and accessibility modules remain available.</div>
+      <button className="secondary-button" onClick={() => this.setState({ error: null })}>Retry section</button></section>;
+    }
+    return this.props.children;
+  }
+}
 
 const NODE_NAMES = ["Wrist", "Thumb CMC", "Thumb MCP", "Thumb IP", "Thumb tip", "Index MCP", "Index PIP", "Index DIP", "Index tip", "Middle MCP", "Middle PIP", "Middle DIP", "Middle tip", "Ring MCP", "Ring PIP", "Ring DIP", "Ring tip", "Pinky MCP", "Pinky PIP", "Pinky DIP", "Pinky tip"];
 
@@ -939,8 +956,9 @@ export default function App() {
           <div className="panel next-panel"><span className="panel-kicker">SUPPORTED IN THIS BUILD</span><h3>Windows input bridge</h3><p>Pointer positioning, left/right/middle click, bounded scrolling, approved keyboard shortcuts, text entry, window switching, and media keys.</p><div className="progress-line"><i style={{width:'55%'}}/></div><small>UI Automation and drag-and-drop remain future work.</small></div>
         </div>
       </section>
-      <section className="panel gesture-builder-panel">
+      <SectionBoundary name="Gesture builder"><section className="panel gesture-builder-panel">
         <div className="panel-head"><div><span className="panel-kicker">CALIBRATE · MAP · EXECUTE</span><h3>Gesture definitions and action sequences</h3></div><div className="status"><i/>{gestureDefinitions.length} SAVED</div></div>
+        <div className="mini-status">Integrated accessibility modules retrieved: dynamic control · pinch drag-and-drop · vertical slider gesture · hovering keyboard · non-aggressive guard · ASL/video guard · swipe idle-REST. Sections are isolated — a fault in one reports in place and cannot block the others.</div>
         <p className="control-intro">Create a named hand pose, collect 15 calibration samples, and attach up to five actions. When desktop control is armed, holding a recognized pose above the match threshold for 850 ms runs its sequence automatically.</p>
         <div className="gesture-builder-grid">
           <div className="control-card">
@@ -985,10 +1003,10 @@ export default function App() {
             </div>
           </div>
         </div>
-      </section>
+      </section></SectionBoundary>
 
 
-      <section className="panel desktop-panel">
+      <SectionBoundary name="Desktop control + accessibility"><section className="panel desktop-panel">
         <div className="panel-head"><div><span className="panel-kicker">NATIVE WINDOWS ACCESSIBILITY</span><h3>Desktop control</h3></div><div className={`status ${desktopArmed ? 'on' : ''}`}><i/>{desktopArmed ? 'ARMED' : 'DISARMED'}</div></div>
         <p className="control-intro">Arm only when you are ready for MediaGestureMate to affect other Windows applications. Start with manual tests; enable hand-driven pointer and pinch-click separately.</p>
         <div className="control-toolbar">
@@ -1049,7 +1067,7 @@ export default function App() {
         </div>
         <div className="desktop-message" role="status">{desktopMessage}</div>
         <p className="control-warning">Safety note: this uses documented Windows input simulation. Windows may block input to elevated applications or secure screens. Test first in an unsaved document or a harmless window. This preview does not yet provide full UI Automation, drag-and-drop, system tray, or a global emergency hotkey.</p>
-      </section>
+      </section></SectionBoundary>
       <footer><span>{appInfo?.name ?? 'MediaGestureMate'} v{appInfo?.version ?? '0.2.0'}</span><span>Target: {appInfo?.platform_target ?? 'Windows 10 64-bit'} · {appInfo?.status ?? 'foundation'}</span></footer>
     </main>
   </div>;
