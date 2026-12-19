@@ -332,13 +332,20 @@ export default function App() {
     const handStates = detectedHands.map((h, index) => {
       const side = results.handedness?.[index]?.[0]?.categoryName ?? `Hand ${index + 1}`;
       const st = recognizeHandStructure(h as HandLandmark[]);
-      const restingPose = st !== null && (st.fingers.slice(1).every(f => f.curl < 0.25)
-        || st.fingers.slice(1).every(f => f.curl > 0.65));
-      const prev = handRestRef.current[side];
-      const moved = !prev || Math.hypot(h[9].x - prev.x, h[9].y - prev.y) > 0.012;
-      const stillSince = moved || !restingPose ? now : (prev?.stillSince ?? now);
-      const resting = restingPose && now - stillSince >= 800;
-      handRestRef.current[side] = { x: h[9].x, y: h[9].y, stillSince, resting };
+      // "Initiate idle REST" gesture: a horizontal swiping motion of the
+      // hand at flat orientation (fingers extended) parks the hand
+      // immediately. It stays resting until a non-horizontal movement or
+      // a pose change wakes it.
+      const flatPose = st !== null && st.fingers.slice(1).every(f => f.curl < 0.3);
+      const prev = handRestRef.current[side] as {x:number;y:number;stillSince:number;resting:boolean;trail?:{x:number;y:number;t:number}[]}|undefined;
+      const trail = [...(prev?.trail ?? []).filter(pt => now - pt.t < 450), { x: h[9].x, y: h[9].y, t: now }];
+      const swipeDx = trail.length > 1 ? h[9].x - trail[0].x : 0;
+      const swipeDy = trail.length > 1 ? Math.abs(h[9].y - trail[0].y) : 0;
+      const swipeRest = flatPose && Math.abs(swipeDx) > 0.16 && swipeDy < Math.abs(swipeDx) * 0.4;
+      const wakeMove = prev?.resting && (!flatPose || Math.abs(h[9].y - prev.y) > 0.05);
+      const resting = swipeRest || (Boolean(prev?.resting) && !wakeMove);
+      const stillSince = resting ? (prev?.stillSince ?? now) : now;
+      handRestRef.current[side] = { x: resting && prev ? prev.x : h[9].x, y: resting && prev ? prev.y : h[9].y, stillSince, resting, trail } as never;
       return { side, resting, structure: st };
     });
     const activeIndex = handStates.findIndex(hs => !hs.resting);
