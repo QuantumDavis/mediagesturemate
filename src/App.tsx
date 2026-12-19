@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Camera, CameraOff, Hand, ShieldCheck, Activity, Settings, CircleStop, MousePointer2, Mouse, Keyboard, Volume2, Power, ShieldAlert } from 'lucide-react';
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { averageDescriptors, describeAction, describeHand, isGestureDefinition, JOINT_GROUPS, scoreTemplate, type GestureAction, type GestureDefinition, type HandLandmark } from './gestureEngine';
+import { BONES, recognizeHandStructure } from './handStructure';
 
 type AppInfo = { name: string; version: string; platform_target: string; desktop_control_available: boolean; status: string };
 type MouseOverrideStatus = { enabled: boolean; active: boolean; supported: boolean };
@@ -59,6 +60,7 @@ export default function App() {
   const handConfirmRef = useRef<Record<string, number>>({});
   const [confidence, setConfidence] = useState(0);
   const [landmarkCount, setLandmarkCount] = useState(0);
+  const [structureReadout, setStructureReadout] = useState('—');
   const [modelReady, setModelReady] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
@@ -322,7 +324,7 @@ export default function App() {
       pinchStartedAt.current = null; pinchFired.current = false;
       if (now - lastMetricsUpdate.current >= 150) {
         lastMetricsUpdate.current = now;
-        setTracking(false); setConfidence(0); setLandmarkCount(0); setConfirmedHands([]); handConfirmRef.current = {}; setProjectedCursor(null);
+        setTracking(false); setConfidence(0); setLandmarkCount(0); setStructureReadout('—'); setConfirmedHands([]); handConfirmRef.current = {}; setProjectedCursor(null);
       }
       return;
     }
@@ -334,7 +336,8 @@ export default function App() {
       const rangeY = Math.min(1, Math.max(0, (tip.y - 0.1) / 0.8));
       setProjectedCursor({ x: rangeX, y: rangeY });
     }
-    const descriptor = describeHand(hand as HandLandmark[]);
+    const structure = recognizeHandStructure(hand as HandLandmark[]);
+    const descriptor = structure && structure.validity >= 0.5 ? describeHand(hand as HandLandmark[]) : null;
     const calibrationDescriptor = describeHand(hand as HandLandmark[], calibrationJointsRef.current);
 
     // Collect calibration samples independently of the execution arm state.
@@ -455,9 +458,10 @@ export default function App() {
     if (now - lastMetricsUpdate.current >= 150) {
       lastMetricsUpdate.current = now;
       setTracking(true); setLandmarkCount(hand.length);
+      setStructureReadout(structure ? `${structure.extendedCount} fingers extended · structure ${Math.round(structure.validity*100)}% · curl ${structure.fingers.map(f=>f.curl.toFixed(1)).join('/')}` : 'structure unrecognized');
       setConfidence(Math.round(handScore * 100));
     }
-    const links = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+    const links = BONES;
     // Draw every detected hand in the operating window; primary hand drives
     // control logic above, both hands render with handedness labels.
     const allHands = results.landmarks ?? [];
@@ -666,7 +670,7 @@ export default function App() {
     if (videoRef.current) videoRef.current.srcObject = null;
     const ctx = canvasRef.current?.getContext('2d');
     if (ctx && canvasRef.current) ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-    setCameraOn(false); setTracking(false); setConfidence(0); setLandmarkCount(0);
+    setCameraOn(false); setTracking(false); setConfidence(0); setLandmarkCount(0); setStructureReadout('—');
   }
 
   useEffect(() => () => {
@@ -753,7 +757,7 @@ export default function App() {
           {!modelReady && <p className="fine-print">First launch downloads the hand-tracking model and runtime. Camera video is processed in this app and is not uploaded or recorded.</p>}
         </div>
         <div className="right-column">
-          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
+          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="mini-status">Hand structure: {structureReadout}</div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
           <div className="panel safety-panel"><div className="safety-icon"><ShieldCheck size={19}/></div><div><h3>Execution safeguard</h3><p>Desktop actions are unavailable until you explicitly arm them. Recognition and execution are separate. Emergency Stop disarms all MediaGestureMate actions.</p><span className="safe-label">DEFAULT STATE: DISARMED</span></div></div>
           <div className="panel next-panel"><span className="panel-kicker">SUPPORTED IN THIS BUILD</span><h3>Windows input bridge</h3><p>Pointer positioning, left/right/middle click, bounded scrolling, approved keyboard shortcuts, text entry, window switching, and media keys.</p><div className="progress-line"><i style={{width:'55%'}}/></div><small>UI Automation and drag-and-drop remain future work.</small></div>
         </div>
