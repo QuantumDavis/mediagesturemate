@@ -608,7 +608,7 @@ export default function App() {
       const assigned = new Set(calibrationJointsRef.current);
       for (const [a,b] of links) {
         const boneAssigned = assigned.has(a) && assigned.has(b);
-        ctx.lineWidth = calibrating && boneAssigned ? 5 : 3;
+        ctx.lineWidth = calibrating && boneAssigned ? 7 : 5; ctx.shadowColor = 'rgba(0,0,0,0.85)'; ctx.shadowBlur = 4;
         ctx.strokeStyle = calibrating
           ? (boneAssigned ? '#4bd6b0' : 'rgba(113,129,142,0.35)')
           : (confirmed ? '#4bd6b0' : '#e6b56d');

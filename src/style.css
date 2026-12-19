@@ -31,3 +31,12 @@
 .projected-label{position:absolute;transform:translate(14px,-50%);background:#101a20;border:1px solid #31584d;border-radius:5px;padding:5px 8px;font:600 10px 'Segoe UI';letter-spacing:.4px;color:#a9d7c8;white-space:nowrap}
 
 .projected-perf{position:absolute;right:12px;top:12px;background:#101a20;border:1px solid #31584d;border-radius:5px;padding:6px 8px;font:600 9px 'Segoe UI';letter-spacing:1px;color:#a9d7c8}
+
+/* Bone/joint overlay registered on the camera return input: video and
+   landmark canvas share identical geometry so the skeleton sits exactly
+   on the hand underneath it. */
+.camera-video{object-fit:fill;z-index:1}
+.landmark-canvas{object-fit:fill;z-index:3;pointer-events:none}
+.projection-layer{z-index:4}
+.tracking-tag{z-index:5}
+.preview-empty{z-index:2}
