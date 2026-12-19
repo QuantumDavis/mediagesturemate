@@ -72,6 +72,15 @@ export default function App() {
   const frameTimesRef = useRef<number[]>([]);
   const delegateUsedRef = useRef('—');
   const [pinchClickEnabled, setPinchClickEnabled] = useState(false);
+  const [aslGuard, setAslGuard] = useState(false);
+  const [keyboardOverlay, setKeyboardOverlay] = useState(false);
+  const [sliderReadout, setSliderReadout] = useState('Slider gesture idle: index+middle extended, move vertically.');
+  const aslGuardRef = useRef(false); aslGuardRef.current = aslGuard;
+  const smoothPointerRef = useRef<{x:number;y:number}|null>(null);
+  const dragActiveRef = useRef(false);
+  const sliderAnchorRef = useRef<number|null>(null);
+  const handRestRef = useRef<Record<string,{x:number;y:number;stillSince:number;resting:boolean}>>({});
+  const lastSliderStepRef = useRef(0);
   const [desktopMessage, setDesktopMessage] = useState('Desktop control is disarmed.');
   const [textToType, setTextToType] = useState('MediaGestureMate test');
   const [physicalMouseBreakEnabled, setPhysicalMouseBreakEnabled] = useState(true);
@@ -314,8 +323,27 @@ export default function App() {
     if (canvas.width !== nextWidth) canvas.width = nextWidth;
     if (canvas.height !== nextHeight) canvas.height = nextHeight;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const hand = results.landmarks?.[0];
     const now = performance.now();
+    // Multi-hand inclusion with idle resting recognition: every detected
+    // hand is tracked simultaneously; a hand held still in a resting pose
+    // (flat open palm or relaxed fist) for 800 ms is parked immediately —
+    // excluded from control until it moves, which wakes it instantly.
+    const detectedHands = results.landmarks ?? [];
+    const handStates = detectedHands.map((h, index) => {
+      const side = results.handedness?.[index]?.[0]?.categoryName ?? `Hand ${index + 1}`;
+      const st = recognizeHandStructure(h as HandLandmark[]);
+      const restingPose = st !== null && (st.fingers.slice(1).every(f => f.curl < 0.25)
+        || st.fingers.slice(1).every(f => f.curl > 0.65));
+      const prev = handRestRef.current[side];
+      const moved = !prev || Math.hypot(h[9].x - prev.x, h[9].y - prev.y) > 0.012;
+      const stillSince = moved || !restingPose ? now : (prev?.stillSince ?? now);
+      const resting = restingPose && now - stillSince >= 800;
+      handRestRef.current[side] = { x: h[9].x, y: h[9].y, stillSince, resting };
+      return { side, resting, structure: st };
+    });
+    const activeIndex = handStates.findIndex(hs => !hs.resting);
+    const allResting = detectedHands.length > 0 && activeIndex === -1;
+    const hand = detectedHands[activeIndex >= 0 ? activeIndex : 0];
     if (!hand) {
       trackingLostRef.current = true;
       activeGestureRef.current = null; firedGestureRef.current = null;
@@ -328,7 +356,7 @@ export default function App() {
       }
       return;
     }
-    const handScore = results.handedness?.[0]?.[0]?.score ?? 0;
+    const handScore = allResting ? 0 : (results.handedness?.[activeIndex >= 0 ? activeIndex : 0]?.[0]?.score ?? 0);
     if (now - lastCursorUpdate.current >= 50) {
       lastCursorUpdate.current = now;
       const tip = hand[8];
@@ -418,6 +446,31 @@ export default function App() {
       firedGestureRef.current = null;
     }
 
+    // Non-aggressive integration guard: a lone extended middle finger is
+    // never treated as an interface gesture.
+    const middleOnly = structure !== null && structure.fingers[2].curl < 0.3
+      && [1,3,4].every(i => structure.fingers[i].curl > 0.55);
+    if (middleOnly) { trackingLostRef.current = true; }
+    // Device/context clarity guard: when the user flags video/ASL context,
+    // gestures in frame are not interface input.
+    if (aslGuardRef.current) { trackingLostRef.current = true; }
+    // Accessibility slider gesture: index+middle extended, ring+pinky
+    // curled; vertical palm travel steps the main-terminal slider (volume)
+    // with vertical-interface adaptability.
+    const sliderPose = structure !== null && structure.fingers[1].curl < 0.35
+      && structure.fingers[2].curl < 0.35 && structure.fingers[3].curl > 0.55
+      && structure.fingers[4].curl > 0.55 && !middleOnly && !aslGuardRef.current;
+    if (sliderPose && desktopArmedRef.current && handScore >= 0.78) {
+      if (sliderAnchorRef.current === null) sliderAnchorRef.current = hand[9].y;
+      const delta = sliderAnchorRef.current - hand[9].y;
+      if (Math.abs(delta) > 0.06 && now - lastSliderStepRef.current >= 350) {
+        lastSliderStepRef.current = now;
+        sliderAnchorRef.current = hand[9].y;
+        const action = delta > 0 ? 'volume_up' : 'volume_down';
+        invoke('gesture_shortcut', { action }).catch(error => setDesktopMessage(String(error)));
+        setSliderReadout(`Slider gesture: ${delta > 0 ? 'volume up' : 'volume down'} (vertical travel ${Math.abs(delta).toFixed(2)}).`);
+      }
+    } else { sliderAnchorRef.current = null; }
     if (pointerFollowRef.current && now - lastPointerUpdate.current >= 300) {
       setPointerStatus(!desktopArmedRef.current
         ? 'Hand cursor enabled but desktop control is not armed — arm it to move the Windows pointer.'
@@ -431,23 +484,44 @@ export default function App() {
       if (pointerFollowRef.current && !mouseOverrideActiveRef.current && now - lastPointerUpdate.current >= 45 && !pointerBusy.current) {
         // The preview is mirrored, so invert X to match the user's visible hand movement.
         const palm = hand[9];
-        const x = Math.max(0, Math.min(1, (1 - palm.x - 0.12) / 0.76));
-        const y = Math.max(0, Math.min(1, (palm.y - 0.12) / 0.76));
+        const rawX = Math.max(0, Math.min(1, (1 - palm.x - 0.12) / 0.76));
+        const rawY = Math.max(0, Math.min(1, (palm.y - 0.12) / 0.76));
+        // Dynamic control: velocity-adaptive smoothing — slow moves are
+        // steadied for precision, fast moves track near-immediately so
+        // drag-and-drop transitions stay smooth without lag.
+        const prev = smoothPointerRef.current;
+        const speed = prev ? Math.hypot(rawX - prev.x, rawY - prev.y) : 1;
+        const alpha = Math.max(0.25, Math.min(0.95, speed * 14));
+        const x = prev ? prev.x + (rawX - prev.x) * alpha : rawX;
+        const y = prev ? prev.y + (rawY - prev.y) * alpha : rawY;
+        smoothPointerRef.current = { x, y };
         lastPointerUpdate.current = now;
         pointerBusy.current = true;
         invoke('gesture_move_pointer', { x, y }).catch(error => { setPointerStatus(`Hand cursor blocked: ${String(error)}`); setDesktopMessage(String(error)); }).finally(() => { pointerBusy.current = false; });
       }
       if (pinchClickEnabledRef.current && !mouseOverrideActiveRef.current) {
         const pinchDistance = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y);
-        if (pinchDistance < 0.045) {
+        if (pinchDistance < 0.045 && !middleOnly && !aslGuardRef.current) {
           if (pinchStartedAt.current === null) pinchStartedAt.current = now;
-          if (!pinchFired.current && now - pinchStartedAt.current >= 550 && now - lastPinchClick.current >= 850) {
-            pinchFired.current = true;
-            lastPinchClick.current = now;
-            invoke('gesture_click', { button: 'left', double: false }).catch(error => setDesktopMessage(String(error)));
-            setDesktopMessage('Pinch hold registered: left click.');
+          // Hold past 550 ms becomes a drag: button stays down while the
+          // pinch is held, release drops. Transition-smooth via the
+          // velocity-adaptive pointer smoothing above.
+          if (!dragActiveRef.current && now - pinchStartedAt.current >= 550) {
+            dragActiveRef.current = true;
+            invoke('gesture_drag', { down: true }).catch(error => setDesktopMessage(String(error)));
+            setDesktopMessage('Pinch drag: holding — move to drag, release pinch to drop.');
           }
         } else {
+          if (dragActiveRef.current) {
+            dragActiveRef.current = false;
+            invoke('gesture_drag', { down: false }).catch(error => setDesktopMessage(String(error)));
+            setDesktopMessage('Pinch drag: dropped.');
+          } else if (pinchStartedAt.current !== null && now - pinchStartedAt.current >= 120
+              && now - lastPinchClick.current >= 850 && !middleOnly && !aslGuardRef.current) {
+            lastPinchClick.current = now;
+            invoke('gesture_click', { button: 'left', double: false }).catch(error => setDesktopMessage(String(error)));
+            setDesktopMessage('Pinch registered: left click.');
+          }
           pinchStartedAt.current = null;
           pinchFired.current = false;
         }
@@ -492,13 +566,19 @@ export default function App() {
       }
       h.forEach((p, joint) => {
         const jointAssigned = assigned.has(joint);
+        // Node assignation, always defined: every joint node is ringed
+        // and numbered on the display, assigned nodes bright, the rest
+        // muted — where each bone/joint sits is never ambiguous.
         ctx.fillStyle = calibrating && !jointAssigned ? 'rgba(113,129,142,0.4)' : '#ffffff';
-        ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, calibrating && jointAssigned ? 6 : 4, 0, Math.PI * 2); ctx.fill();
-        if (calibrating && jointAssigned) {
+        ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, calibrating && jointAssigned ? 6 : 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = jointAssigned ? '#4bd6b0' : 'rgba(154,169,181,0.8)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, calibrating && jointAssigned ? 9 : 7, 0, Math.PI * 2); ctx.stroke();
+        if (true) {
           ctx.save();
           ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
           ctx.font = "600 11px 'Segoe UI'";
-          ctx.fillStyle = '#4bd6b0';
+          ctx.fillStyle = jointAssigned ? '#4bd6b0' : 'rgba(154,169,181,0.95)';
           ctx.fillText(String(joint), canvas.width - p.x * canvas.width + 8, p.y * canvas.height - 6);
           ctx.restore();
         }
@@ -508,7 +588,7 @@ export default function App() {
       ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
       ctx.font = "600 15px 'Segoe UI'";
       ctx.fillStyle = confirmed ? '#4bd6b0' : '#e6b56d';
-      const label = `${side} ${Math.round(score * 100)}%${confirmed ? ' CONFIRMED' : ''}`;
+      const label = `${side} ${Math.round(score * 100)}%${handStates[index]?.resting ? ' RESTING' : confirmed ? ' CONFIRMED' : ''}`;
       ctx.fillText(label, canvas.width - h[0].x * canvas.width - ctx.measureText(label).width / 2, h[0].y * canvas.height + 26);
       ctx.restore();
     });
@@ -837,7 +917,12 @@ export default function App() {
             <div className="control-card-title"><Hand size={17}/><b>Pinch gesture</b></div>
             <p>Hold thumb and index fingertip together for 550 ms to issue one left click. Release before another click can register.</p>
             <button className="secondary-button" disabled={!desktopArmed || !cameraOn} onClick={() => { setPinchClickEnabled(v => !v); pinchStartedAt.current = null; pinchFired.current = false; }}>{pinchClickEnabled ? 'Disable pinch-click' : 'Enable pinch-click'}</button>
-            <div className="mini-status">{pinchClickEnabled ? 'Pinch-click enabled' : 'Pinch-click disabled'}</div>
+            <div className="mini-status">{pinchClickEnabled ? 'Pinch enabled: tap = click, hold = drag, release = drop' : 'Pinch disabled'}</div>
+            <div className="mini-status">{sliderReadout}</div>
+            <div className="mini-status">Input device: this PC's camera only. Phone/video hands are not interface input.</div>
+            <button className="secondary-button" onClick={() => setAslGuard(v => !v)}>{aslGuard ? 'ASL/video guard ON — gestures paused' : 'Enable ASL/video guard'}</button>
+            <button className="secondary-button" onClick={() => setKeyboardOverlay(v => !v)}>{keyboardOverlay ? 'Hide hovering keyboard' : 'Show hovering keyboard'}</button>
+            {keyboardOverlay && <div className="shortcut-buttons">{'QWERTYUIOPASDFGHJKLZXCVBNM'.split('').map(k => <button key={k} className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_type_text', {text:k.toLowerCase()})}>{k}</button>)}<button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'space'})}>Space</button><button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'backspace'})}>⌫</button></div>}
           </div>
           <div className="control-card">
             <div className="control-card-title"><Keyboard size={17}/><b>Keyboard and windows</b></div>
