@@ -604,7 +604,8 @@ export default function App() {
     if (now - lastMetricsUpdate.current >= 150) {
       lastMetricsUpdate.current = now;
       setTracking(true); setLandmarkCount(hand.length);
-      setStructureReadout(structure ? `${structure.extendedCount} fingers extended · structure ${Math.round(structure.validity*100)}% · curl ${structure.fingers.map(f=>f.curl.toFixed(1)).join('/')}` : 'structure unrecognized');
+      const thumbPinkyCrossing = hand[4] && hand[20] ? Math.hypot(hand[4].x - hand[20].x, hand[4].y - hand[20].y) < 0.09 : false;
+      setStructureReadout(structure ? `${thumbPinkyCrossing ? 'pinky-thumb crossing guard: number reading suppressed · ' : ''}${structure.extendedCount} fingers extended · structure ${Math.round(structure.validity*100)}% · curl ${structure.fingers.map(f=>f.curl.toFixed(1)).join('/')}` : 'structure unrecognized');
       setConfidence(Math.round(handScore * 100));
     }
     const links = customBonesRef.current.filter(([a,b]) => !removedJointsRef.current.includes(a) && !removedJointsRef.current.includes(b));
@@ -630,9 +631,7 @@ export default function App() {
       for (const [a,b] of links) {
         const boneAssigned = assigned.has(a) && assigned.has(b);
         ctx.lineWidth = calibrating && boneAssigned ? 7 : 5; ctx.shadowColor = 'rgba(0,0,0,0.85)'; ctx.shadowBlur = 4;
-        ctx.strokeStyle = calibrating
-          ? (boneAssigned ? '#4bd6b0' : 'rgba(113,129,142,0.35)')
-          : (confirmed ? '#4bd6b0' : '#e6b56d');
+        ctx.strokeStyle = '#ffd21f'; // template spec: yellow bones
         ctx.beginPath(); ctx.moveTo(h[a].x * canvas.width, h[a].y * canvas.height);
         ctx.lineTo(h[b].x * canvas.width, h[b].y * canvas.height); ctx.stroke();
       }
@@ -642,9 +641,9 @@ export default function App() {
         // Node assignation, always defined: every joint node is ringed
         // and numbered on the display, assigned nodes bright, the rest
         // muted — where each bone/joint sits is never ambiguous.
-        ctx.fillStyle = calibrating && !jointAssigned ? 'rgba(113,129,142,0.4)' : '#ffffff';
+        ctx.fillStyle = (joint <= 4 || joint >= 17) ? '#15803d' : '#22c55e'; // template spec green; thumb/pinky difficulty areas darker shade
         ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, calibrating && jointAssigned ? 6 : 4.5, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = jointAssigned ? '#4bd6b0' : 'rgba(154,169,181,0.8)';
+        ctx.strokeStyle = '#0a0f14'; // template spec: dark node outline
         ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, calibrating && jointAssigned ? 9 : 7, 0, Math.PI * 2); ctx.stroke();
         if (true) {
@@ -656,6 +655,25 @@ export default function App() {
           ctx.restore();
         }
       });
+      // Template spec: green direction arrows at fingertips (4,8,12,16,20),
+      // pointing along extension direction (DIP -> tip), canvas coordinates.
+      for (const [dip, tip] of [[3,4],[7,8],[11,12],[15,16],[19,20]] as const) {
+        const a = h[dip], b = h[tip];
+        if (!a || !b) continue;
+        const bx = b.x * canvas.width, by = b.y * canvas.height;
+        const ax = a.x * canvas.width, ay = a.y * canvas.height;
+        const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len, uy = dy / len, ex = bx + ux * 26, ey = by + uy * 26;
+        ctx.save();
+        ctx.strokeStyle = '#22c55e'; ctx.fillStyle = '#22c55e'; ctx.lineWidth = 4; ctx.shadowBlur = 0;
+        ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(ex, ey); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(ex + ux * 10, ey + uy * 10);
+        ctx.lineTo(ex - uy * 7, ey + ux * 7);
+        ctx.lineTo(ex + uy * 7, ey - ux * 7);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
       // Label (canvas is mirrored for display; flip text back so it reads correctly)
       ctx.save();
       ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
