@@ -80,6 +80,8 @@ export default function App() {
   const [confidence, setConfidence] = useState(0);
   const [landmarkCount, setLandmarkCount] = useState(0);
   const [structureReadout, setStructureReadout] = useState('—');
+  const [proportionReadout, setProportionReadout] = useState(() => localStorage.getItem('mediagesturemate.proportionProfile.v1') ? 'Proportion correction: profile saved' : 'Proportion correction: no profile — open palm to camera, then save');
+  const latestStructureRef = useRef<ReturnType<typeof recognizeHandStructure>>(null);
   const [modelReady, setModelReady] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
@@ -620,6 +622,7 @@ export default function App() {
       lastMetricsUpdate.current = now;
       setTracking(true); setLandmarkCount(hand.length);
       const thumbPinkyCrossing = hand[4] && hand[20] ? Math.hypot(hand[4].x - hand[20].x, hand[4].y - hand[20].y) < 0.09 : false;
+      latestStructureRef.current = structure;
       setStructureReadout(structure ? `${thumbPinkyCrossing ? 'pinky-thumb crossing guard: number reading suppressed · ' : ''}${structure.extendedCount} fingers extended · structure ${Math.round(structure.validity*100)}% · curl ${structure.fingers.map(f=>f.curl.toFixed(1)).join('/')}` : 'structure unrecognized');
       setConfidence(Math.round(handScore * 100));
     }
@@ -995,6 +998,8 @@ export default function App() {
           </div>
           <div className="mini-status">Selected form: <b>{gestureName}</b> — then use Start 15-sample calibration above. Saved forms appear in Recognition status with Train +15 to deepen recognition.</div>
           <div className="mini-status">Live structure: {structureReadout}</div>
+          <div className="mini-status">{proportionReadout}</div>
+          <button onClick={() => { const st = latestStructureRef.current; if (!st) { setProportionReadout('Proportion correction: no hand structure yet — start camera, open palm'); return; } const profile = st.fingers.map(f => ({ name: f.name, boneLengths: f.boneLengths })); localStorage.setItem('mediagesturemate.proportionProfile.v1', JSON.stringify(profile)); setProportionReadout(`Proportion correction: profile saved (${profile.map(f => f.name + ' ' + f.boneLengths.map(n => n.toFixed(2)).join('/')).join(' · ')})`); }}>Save proportion correction profile</button>
           <button className="secondary-button" disabled={!cameraOn || desktopArmed} onClick={captureStillTemplate}>Capture still photo as template origination</button>
           {stillPhoto && <img src={stillPhoto} alt="Captured still-photo template origin" style={{maxWidth:'100%',borderRadius:8,marginTop:8}} />}
           <div className="mini-status">The still is the template's origin: its hand structure seeds recognition for the selected form; Train +15 folds live samples into it.</div>
