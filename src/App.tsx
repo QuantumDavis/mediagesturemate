@@ -94,6 +94,10 @@ export default function App() {
   const [aslGuard, setAslGuard] = useState(false);
   const [keyboardOverlay, setKeyboardOverlay] = useState(false);
   const [displayHeight, setDisplayHeight] = useState(400);
+  const [loopDiagnostics, setLoopDiagnostics] = useState('Loop: not started · frames 0 · last detect: —');
+  const frameCountRef = useRef(0);
+  const lastTimestampRef = useRef(0);
+  const detectErrorCountRef = useRef(0);
   const [stillPhoto, setStillPhoto] = useState<string|null>(null);
   const lastHandRef = useRef<HandLandmark[]|null>(null);
   const [boneFrom, setBoneFrom] = useState(0);
@@ -681,11 +685,20 @@ export default function App() {
   function loop() {
     const video = videoRef.current;
     const model = landmarkerRef.current;
-    if (!video || !model) return;
+    if (!video || !model) { rafRef.current = requestAnimationFrame(loop); return; }
+    try {
     if (video.currentTime !== lastVideoTime.current && video.readyState >= 2) {
       lastVideoTime.current = video.currentTime;
       const started = performance.now();
-      draw(model.detectForVideo(video, started));
+      // Monotonic timestamps: detectForVideo requires strictly increasing ms.
+      const ts = Math.max(started, lastTimestampRef.current + 1);
+      lastTimestampRef.current = ts;
+      const results = model.detectForVideo(video, ts);
+      frameCountRef.current += 1;
+      if (frameCountRef.current % 15 === 0) {
+        setLoopDiagnostics(`Loop: running · frames ${frameCountRef.current} · last detect: ${results.landmarks?.length ?? 0} hand(s) · delegate ${delegateUsedRef.current} · errors ${detectErrorCountRef.current}`);
+      }
+      draw(results);
       const inferenceMs = performance.now() - started;
       const times = frameTimesRef.current;
       times.push(started);
@@ -693,6 +706,12 @@ export default function App() {
       if (times.length % 15 === 0) {
         setPerfReadout(`${times.length} fps · ${inferenceMs.toFixed(1)} ms inference · ${delegateUsedRef.current} delegate`);
       }
+    }
+    } catch (error) {
+      // Never let one frame kill the loop silently: surface the error.
+      detectErrorCountRef.current += 1;
+      setLoopDiagnostics(`Loop error #${detectErrorCountRef.current} at frame ${frameCountRef.current}: ${String(error)}`);
+      setCameraError(`Tracking loop error: ${String(error)}`);
     }
     rafRef.current = requestAnimationFrame(loop);
   }
@@ -952,7 +971,7 @@ export default function App() {
           {!modelReady && <p className="fine-print">First launch downloads the hand-tracking model and runtime. Camera video is processed in this app and is not uploaded or recorded.</p>}
         </div>
         <div className="right-column">
-          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="mini-status">Hand structure: {structureReadout}</div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
+          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="mini-status">Hand structure: {structureReadout}</div><div className="mini-status">{loopDiagnostics}</div><div className="mini-status">Model: {modelReady ? `ready (${delegateUsed} delegate)` : modelLoading ? 'loading from CDN…' : 'not loaded — start camera'}</div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
           <div className="panel safety-panel"><div className="safety-icon"><ShieldCheck size={19}/></div><div><h3>Execution safeguard</h3><p>Desktop actions are unavailable until you explicitly arm them. Recognition and execution are separate. Emergency Stop disarms all MediaGestureMate actions.</p><span className="safe-label">DEFAULT STATE: DISARMED</span></div></div>
           <div className="panel next-panel"><span className="panel-kicker">SUPPORTED IN THIS BUILD</span><h3>Windows input bridge</h3><p>Pointer positioning, left/right/middle click, bounded scrolling, approved keyboard shortcuts, text entry, window switching, and media keys.</p><div className="progress-line"><i style={{width:'55%'}}/></div><small>UI Automation and drag-and-drop remain future work.</small></div>
         </div>
