@@ -98,6 +98,21 @@ export default function App() {
   const frameCountRef = useRef(0);
   const lastTimestampRef = useRef(0);
   const detectErrorCountRef = useRef(0);
+  const lastPingRef = useRef(0);
+  // Audible ping paired with failure text (Christian, Dec 21): throttled
+  // to once per 10s so per-frame errors never spam sound.
+  function failurePing() {
+    const now = performance.now();
+    if (now - lastPingRef.current < 10000) return;
+    lastPingRef.current = now;
+    try {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator(); const gain = ctx.createGain();
+      osc.frequency.value = 880; gain.gain.value = 0.08;
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(); osc.stop(ctx.currentTime + 0.18);
+    } catch { /* audio unavailable; text alert still shows */ }
+  }
   const [stillPhoto, setStillPhoto] = useState<string|null>(null);
   const lastHandRef = useRef<HandLandmark[]|null>(null);
   const [boneFrom, setBoneFrom] = useState(0);
@@ -703,7 +718,11 @@ export default function App() {
   function loop() {
     const video = videoRef.current;
     const model = landmarkerRef.current;
-    if (!video || !model) { rafRef.current = requestAnimationFrame(loop); return; }
+    if (!video || !model) {
+      if (frameCountRef.current % 30 === 0) setLoopDiagnostics(`Loop: waiting · video ${video ? `readyState ${video.readyState}` : 'missing'} · model ${model ? 'ready' : 'not loaded yet'} · frames ${frameCountRef.current}`);
+      frameCountRef.current += 1;
+      rafRef.current = requestAnimationFrame(loop); return;
+    }
     try {
     if (video.currentTime !== lastVideoTime.current && video.readyState >= 2) {
       lastVideoTime.current = video.currentTime;
@@ -729,7 +748,7 @@ export default function App() {
       // Never let one frame kill the loop silently: surface the error.
       detectErrorCountRef.current += 1;
       setLoopDiagnostics(`Loop error #${detectErrorCountRef.current} at frame ${frameCountRef.current}: ${String(error)}`);
-      setCameraError(`Tracking loop error: ${String(error)}`);
+      setCameraError(`Tracking loop error: ${String(error)}`); failurePing();
     }
     rafRef.current = requestAnimationFrame(loop);
   }
@@ -835,15 +854,15 @@ export default function App() {
       return;
     }
     setCameraOn(true);
+    rafRef.current = requestAnimationFrame(loop);
     const track = stream.getVideoTracks()[0];
     if (track?.label) setDesktopMessage(`Camera source: ${track.label}`);
     try {
       await loadModel();
     } catch (error) {
-      setCameraError(`Camera is running, but hand tracking failed to load: ${error instanceof Error ? error.message : String(error)}`);
+      setCameraError(`Camera is running, but hand tracking failed to load: ${error instanceof Error ? error.message : String(error)}`); failurePing();
       return;
     }
-    rafRef.current = requestAnimationFrame(loop);
   }
 
   function stopCamera() {
