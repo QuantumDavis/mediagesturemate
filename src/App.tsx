@@ -997,6 +997,7 @@ export default function App() {
             {['Open palm','Fist','Pinch','Point','Slider pose','Flat swipe-rest'].map(form => <button key={form} className="secondary-button" disabled={!cameraOn || desktopArmed || calibrationActive} onClick={() => { setGestureName(form); setGestureActions([{ type: 'click', button: 'left' }]); }}>{form}</button>)}
           </div>
           <div className="mini-status">Selected form: <b>{gestureName}</b> — then use Start 15-sample calibration above. Saved forms appear in Recognition status with Train +15 to deepen recognition.</div>
+          <div className="mini-status">Gesture registry: Open Splay = arm/calibrate · Fore-Thumb Closed O = pinch click/drag · Slider (index+middle) = vertical value · Point (index) = hand-cursor · Fist = rest candidate · Flat swipe = idle REST</div>
           <div className="mini-status">Live structure: {structureReadout}</div>
           <div className="mini-status">{proportionReadout}</div>
           <button onClick={() => { const st = latestStructureRef.current; if (!st) { setProportionReadout('Proportion correction: no hand structure yet — start camera, open palm'); return; } const profile = st.fingers.map(f => ({ name: f.name, boneLengths: f.boneLengths })); localStorage.setItem('mediagesturemate.proportionProfile.v1', JSON.stringify(profile)); setProportionReadout(`Proportion correction: profile saved (${profile.map(f => f.name + ' ' + f.boneLengths.map(n => n.toFixed(2)).join('/')).join(' · ')})`); }}>Save proportion correction profile</button>
