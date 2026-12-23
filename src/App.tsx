@@ -8,8 +8,22 @@ import { BONES, recognizeHandStructure } from './handStructure';
 type AppInfo = { name: string; version: string; platform_target: string; desktop_control_available: boolean; status: string };
 type MouseOverrideStatus = { enabled: boolean; active: boolean; supported: boolean };
 
-const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm';
+// Build 27: model + WASM bundled locally under public/mediapipe/ — no CDN
+// fetch at runtime. (Prior WASM_URL pinned @mediapipe/tasks-vision@0.10.22,
+// a version that does not exist; the CDN 404 surfaced as "[object Event]"
+// and hand tracking never loaded.)
+const MODEL_URL = '/mediapipe/hand_landmarker.task';
+const WASM_URL = '/mediapipe/wasm';
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof Event !== 'undefined' && error instanceof Event) {
+    const target = error.target as { src?: string; href?: string } | null;
+    const src = target?.src ?? target?.href ?? '';
+    return `${error.type} event${src ? ` loading ${src}` : ''}`;
+  }
+  try { return JSON.stringify(error) ?? String(error); } catch { return String(error); }
+}
 
 
 // Section isolation: a fault in any one section must not take down the
@@ -863,7 +877,7 @@ export default function App() {
     try {
       await loadModel();
     } catch (error) {
-      setCameraError(`Camera is running, but hand tracking failed to load: ${error instanceof Error ? error.message : String(error)}`); failurePing();
+      setCameraError(`Camera is running, but hand tracking failed to load: ${describeError(error)}`); failurePing();
       return;
     }
   }
@@ -1014,7 +1028,7 @@ export default function App() {
           {!modelReady && <p className="fine-print">First launch downloads the hand-tracking model and runtime. Camera video is processed in this app and is not uploaded or recorded.</p>}
         </div>
         <div className="right-column">
-          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="mini-status">Hand structure: {structureReadout}</div><div className="mini-status">{loopDiagnostics}</div><div className="mini-status">Model: {modelReady ? `ready (${delegateUsed} delegate)` : modelLoading ? 'loading from CDN…' : 'not loaded — start camera'}</div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
+          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="mini-status">Hand structure: {structureReadout}</div><div className="mini-status">{loopDiagnostics}</div><div className="mini-status">Model: {modelReady ? `ready (${delegateUsed} delegate)` : modelLoading ? 'loading bundled model…' : 'not loaded — start camera'}</div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
           <div className="panel safety-panel"><div className="safety-icon"><ShieldCheck size={19}/></div><div><h3>Execution safeguard</h3><p>Desktop actions are unavailable until you explicitly arm them. Recognition and execution are separate. Emergency Stop disarms all MediaGestureMate actions.</p><span className="safe-label">DEFAULT STATE: DISARMED</span></div></div>
           <div className="panel next-panel"><span className="panel-kicker">SUPPORTED IN THIS BUILD</span><h3>Windows input bridge</h3><p>Pointer positioning, left/right/middle click, bounded scrolling, approved keyboard shortcuts, text entry, window switching, and media keys.</p><div className="progress-line"><i style={{width:'55%'}}/></div><small>UI Automation and drag-and-drop remain future work.</small></div>
         </div>
