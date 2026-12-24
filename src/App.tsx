@@ -1,5 +1,6 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
 import { Camera, CameraOff, Hand, ShieldCheck, Activity, Settings, CircleStop, MousePointer2, Mouse, Keyboard, Volume2, Power, ShieldAlert } from 'lucide-react';
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { averageDescriptors, describeAction, describeHand, isGestureDefinition, JOINT_GROUPS, scoreTemplate, type GestureAction, type GestureDefinition, type HandLandmark } from './gestureEngine';
@@ -42,6 +43,107 @@ class SectionBoundary extends Component<{ name: string; children: ReactNode }, {
   }
 }
 
+// Build 28: full-screen area-of-engagement. Hand positions are handled in
+// mirrored display coordinates (x = 1 - palm.x, matching the preview), so
+// calibration corners read as the user sees them. Default gain maps the
+// central ~56% of the camera frame onto the entire display; pushing past
+// the boundary clamps (pins) at the screen edge instead of losing the
+// pointer. A calibrated quad (palm positions captured at the 4 screen
+// corners) replaces the default with a bilinear quad -> full-screen map.
+type EngagementPoint = { x: number; y: number };
+type EngagementQuad = { tl: EngagementPoint; tr: EngagementPoint; br: EngagementPoint; bl: EngagementPoint };
+const ENGAGEMENT_INSET = 0.22; // (1 - 2*0.22) = 0.56 of frame -> full display
+function clamp01(v: number) { return Math.max(0, Math.min(1, v)); }
+function mapEngagement(px: number, py: number, quad: EngagementQuad | null): EngagementPoint {
+  if (!quad) {
+    return { x: clamp01((px - ENGAGEMENT_INSET) / (1 - 2 * ENGAGEMENT_INSET)),
+             y: clamp01((py - ENGAGEMENT_INSET) / (1 - 2 * ENGAGEMENT_INSET)) };
+  }
+  // Inverse bilinear: solve quad(u,v) = (px,py) by Newton iteration from
+  // the default-gain estimate, then clamp so out-of-quad hands pin to edges.
+  let u = clamp01((px - ENGAGEMENT_INSET) / (1 - 2 * ENGAGEMENT_INSET));
+  let v = clamp01((py - ENGAGEMENT_INSET) / (1 - 2 * ENGAGEMENT_INSET));
+  for (let i = 0; i < 8; i += 1) {
+    const topX = quad.tl.x + (quad.tr.x - quad.tl.x) * u;
+    const botX = quad.bl.x + (quad.br.x - quad.bl.x) * u;
+    const topY = quad.tl.y + (quad.tr.y - quad.tl.y) * u;
+    const botY = quad.bl.y + (quad.br.y - quad.bl.y) * u;
+    const fx = topX + (botX - topX) * v - px;
+    const fy = topY + (botY - topY) * v - py;
+    const dxdu = (quad.tr.x - quad.tl.x) * (1 - v) + (quad.br.x - quad.bl.x) * v;
+    const dxdv = botX - topX;
+    const dydu = (quad.tr.y - quad.tl.y) * (1 - v) + (quad.br.y - quad.bl.y) * v;
+    const dydv = botY - topY;
+    const det = dxdu * dydv - dxdv * dydu;
+    if (Math.abs(det) < 1e-9) break;
+    u -= (fx * dydv - fy * dxdv) / det;
+    v -= (fy * dxdu - fx * dydu) / det;
+  }
+  return { x: clamp01(u), y: clamp01(v) };
+}
+function loadEngagementQuad(): EngagementQuad | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem('mediagesturemate.engagementQuad.v1') ?? 'null') as EngagementQuad | null;
+    if (raw && ['tl','tr','br','bl'].every(k => Number.isFinite((raw as never)[k]?.x) && Number.isFinite((raw as never)[k]?.y))) return raw;
+  } catch { /* fall through to default gain */ }
+  return null;
+}
+const ENGAGEMENT_CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'] as const;
+
+// Build 28 feature 5: gesture-shortcut bindings. A binding links a defined
+// gesture (recognition form / calibrated pose / still-photo template) to
+// one desktop action. Ships EMPTY — no built-in bindings; Christian defines
+// his own (e.g. a flat palm bound to Home Page is his to create, not ours).
+type ShortcutBinding = { id: string; gestureId: string; actionId: string; enabled: boolean; createdAt: number };
+const BINDING_ACTIONS: { id: string; label: string; action: GestureAction }[] = [
+  { id: 'home_page', label: 'Home Page (browser home)', action: { type: 'shortcut', action: 'home_page' } },
+  { id: 'browser_back', label: 'Browser back', action: { type: 'shortcut', action: 'browser_back' } },
+  { id: 'browser_forward', label: 'Browser forward', action: { type: 'shortcut', action: 'browser_forward' } },
+  { id: 'browser_refresh', label: 'Browser refresh', action: { type: 'shortcut', action: 'browser_refresh' } },
+  { id: 'home_key', label: 'Home key', action: { type: 'shortcut', action: 'home_key' } },
+  { id: 'alt_tab', label: 'Window switching (Alt+Tab)', action: { type: 'shortcut', action: 'alt_tab' } },
+  { id: 'task_view', label: 'Task View', action: { type: 'shortcut', action: 'task_view' } },
+  { id: 'show_desktop', label: 'Show desktop', action: { type: 'shortcut', action: 'show_desktop' } },
+  { id: 'maximize_window', label: 'Maximize window', action: { type: 'shortcut', action: 'maximize_window' } },
+  { id: 'minimize_window', label: 'Minimize window', action: { type: 'shortcut', action: 'minimize_window' } },
+  { id: 'volume_up', label: 'Volume up', action: { type: 'shortcut', action: 'volume_up' } },
+  { id: 'volume_down', label: 'Volume down', action: { type: 'shortcut', action: 'volume_down' } },
+  { id: 'mute', label: 'Mute', action: { type: 'shortcut', action: 'mute' } },
+  { id: 'play_pause', label: 'Play / pause', action: { type: 'shortcut', action: 'play_pause' } },
+  { id: 'next_track', label: 'Next track', action: { type: 'shortcut', action: 'next_track' } },
+  { id: 'previous_track', label: 'Previous track', action: { type: 'shortcut', action: 'previous_track' } },
+  { id: 'copy', label: 'Copy (Ctrl+C)', action: { type: 'shortcut', action: 'copy' } },
+  { id: 'paste', label: 'Paste (Ctrl+V)', action: { type: 'shortcut', action: 'paste' } },
+  { id: 'select_all', label: 'Select all (Ctrl+A)', action: { type: 'shortcut', action: 'select_all' } },
+  { id: 'escape', label: 'Escape', action: { type: 'shortcut', action: 'escape' } },
+  { id: 'enter', label: 'Enter', action: { type: 'shortcut', action: 'enter' } },
+  { id: 'tab', label: 'Tab', action: { type: 'shortcut', action: 'tab' } },
+  { id: 'space', label: 'Space', action: { type: 'shortcut', action: 'space' } },
+  { id: 'backspace', label: 'Backspace', action: { type: 'shortcut', action: 'backspace' } },
+  { id: 'left_click', label: 'Left click', action: { type: 'click', button: 'left' } },
+  { id: 'right_click', label: 'Right click', action: { type: 'click', button: 'right' } },
+  { id: 'middle_click', label: 'Middle click', action: { type: 'click', button: 'middle' } },
+  { id: 'double_click', label: 'Double click', action: { type: 'click', button: 'left', double: true } },
+  { id: 'scroll_up', label: 'Scroll up', action: { type: 'scroll', steps: -2 } },
+  { id: 'scroll_down', label: 'Scroll down', action: { type: 'scroll', steps: 2 } },
+];
+// Build 28 feature 6: adaptive sensitivity. Per-gesture match threshold,
+// bounded 0.65-0.95, default 0.82. Confirmed firing lowers it 0.005 (more
+// sensitive); a user correction raises it 0.02 (less sensitive). Extra
+// training samples lower the EFFECTIVE threshold 0.01 per extra 15 samples,
+// capped at -0.05. Manual slider sets the stored threshold; reset restores
+// 0.82 and clears counts. All persisted per gesture; no unbounded drift.
+type Sensitivity = { threshold: number; successes: number; corrections: number };
+const SENSITIVITY_MIN = 0.65;
+const SENSITIVITY_MAX = 0.95;
+const SENSITIVITY_DEFAULT = 0.82;
+function effectiveThreshold(definition: GestureDefinition, sensitivity: Record<string, Sensitivity>): number {
+  const stored = sensitivity[definition.id]?.threshold ?? SENSITIVITY_DEFAULT;
+  const extraBlocks = Math.max(0, Math.floor(((definition.sampleCount ?? 15) - 15) / 15));
+  const sampleBonus = Math.min(0.05, extraBlocks * 0.01);
+  return Math.max(SENSITIVITY_MIN, Math.min(SENSITIVITY_MAX, stored - sampleBonus));
+}
+
 const NODE_NAMES = ["Wrist", "Thumb CMC", "Thumb MCP", "Thumb IP", "Thumb tip", "Index MCP", "Index PIP", "Index DIP", "Index tip", "Middle MCP", "Middle PIP", "Middle DIP", "Middle tip", "Ring MCP", "Ring PIP", "Ring DIP", "Ring tip", "Pinky MCP", "Pinky PIP", "Pinky DIP", "Pinky tip"];
 
 export default function App() {
@@ -53,7 +155,19 @@ export default function App() {
   const lastVideoTime = useRef(-1);
   const lastMetricsUpdate = useRef(0);
   const lastPointerUpdate = useRef(0);
-  const pointerBusy = useRef(false);
+  const lastPointerError = useRef(0);
+  const pointerVelocityRef = useRef<{ vx: number; vy: number; t: number } | null>(null);
+  // Build 28 dual pointers: second hand, overlay markers, engagement quad.
+  const dualPointersRef = useRef(false);
+  const secondSmoothRef = useRef<{ x: number; y: number } | null>(null);
+  const secondPinchRef = useRef<{ downAt: number; x: number; y: number } | null>(null);
+  const secondModeRef = useRef<'unknown' | 'touch' | 'fallback'>('unknown');
+  const lastSecondUpdate = useRef(0);
+  const lastOverlayEmit = useRef(0);
+  const engagementQuadRef = useRef<EngagementQuad | null>(null);
+  const latestPalmRef = useRef<EngagementPoint | null>(null);
+  const calibCornerRef = useRef<number | null>(null);
+  const calibPartialRef = useRef<Partial<EngagementQuad>>({});
   const pinchStartedAt = useRef<number | null>(null);
   const pinchFired = useRef(false);
   const lastPinchClick = useRef(0);
@@ -107,6 +221,12 @@ export default function App() {
   const frameTimesRef = useRef<number[]>([]);
   const delegateUsedRef = useRef('—');
   const [pinchClickEnabled, setPinchClickEnabled] = useState(false);
+  const [dualPointers, setDualPointers] = useState(false);
+  const [secondMode, setSecondMode] = useState<'unknown' | 'touch' | 'fallback'>('unknown');
+  const [engagementQuad, setEngagementQuad] = useState<EngagementQuad | null>(() => loadEngagementQuad());
+  engagementQuadRef.current = engagementQuad;
+  const [calibCorner, setCalibCorner] = useState<number | null>(null);
+  const [calibStatus, setCalibStatus] = useState('Engagement area: default gain (central 56% of frame = full display).');
   const [aslGuard, setAslGuard] = useState(false);
   const [keyboardOverlay, setKeyboardOverlay] = useState(false);
   const [displayHeight, setDisplayHeight] = useState(400);
@@ -165,12 +285,30 @@ export default function App() {
   const [calibrationCount, setCalibrationCount] = useState(0);
   const [gestureMatchName, setGestureMatchName] = useState('No calibrated gesture matched');
   const [gestureMatchScore, setGestureMatchScore] = useState(0);
+  const [shortcutBindings, setShortcutBindings] = useState<ShortcutBinding[]>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('mediagesturemate.shortcutBindings.v1') ?? '[]') as ShortcutBinding[];
+      return Array.isArray(stored) ? stored.filter(b => b && typeof b.gestureId === 'string' && BINDING_ACTIONS.some(a => a.id === b.actionId)) : [];
+    } catch { return []; }
+  });
+  const shortcutBindingsRef = useRef<ShortcutBinding[]>([]);
+  shortcutBindingsRef.current = shortcutBindings;
+  const [bindingGestureId, setBindingGestureId] = useState('');
+  const [bindingActionId, setBindingActionId] = useState('alt_tab');
+  const [lastFiredBinding, setLastFiredBinding] = useState<{ gestureId: string; text: string } | null>(null);
+  const [sensitivity, setSensitivity] = useState<Record<string, Sensitivity>>(() => {
+    try { return JSON.parse(localStorage.getItem('mediagesturemate.sensitivity.v1') ?? '{}') as Record<string, Sensitivity>; }
+    catch { return {}; }
+  });
+  const sensitivityRef = useRef<Record<string, Sensitivity>>({});
+  sensitivityRef.current = sensitivity;
   const desktopArmedRef = useRef(false);
   const pointerFollowRef = useRef(false);
   const pinchClickEnabledRef = useRef(false);
   desktopArmedRef.current = desktopArmed;
   pointerFollowRef.current = pointerFollow;
   pinchClickEnabledRef.current = pinchClickEnabled;
+  dualPointersRef.current = dualPointers;
   gestureDefinitionsRef.current = gestureDefinitions;
   gestureActionsRef.current = gestureActions;
   mouseOverrideActiveRef.current = physicalMouseBreakActive;
@@ -231,11 +369,88 @@ export default function App() {
     }
   }
 
+  function setSecondModeBoth(mode: 'unknown' | 'touch' | 'fallback') {
+    if (secondModeRef.current !== mode) { secondModeRef.current = mode; setSecondMode(mode); }
+  }
+  async function toggleDualPointers() {
+    const next = !dualPointers;
+    setDualPointers(next);
+    dualPointersRef.current = next;
+    if (!next) { secondPinchRef.current = null; secondSmoothRef.current = null; }
+    try { await invoke('set_overlay_visible', { visible: next }); }
+    catch (error) { setDesktopMessage(`Overlay window unavailable: ${String(error)}`); }
+    setDesktopMessage(next
+      ? 'Dual pointers on: primary hand drives the Windows pointer; second hand gets its own point-of-interaction (touch injection, or overlay + click fallback).'
+      : 'Dual pointers off. Overlay hidden.');
+  }
+  function captureEngagementCorner() {
+    const corner = calibCornerRef.current;
+    const palm = latestPalmRef.current;
+    if (corner === null) return;
+    if (!palm) { setCalibStatus('No hand in frame — hold your palm toward the camera, then capture.'); return; }
+    const keys = ['tl', 'tr', 'br', 'bl'] as const;
+    calibPartialRef.current[keys[corner]] = { ...palm };
+    if (corner < 3) {
+      calibCornerRef.current = corner + 1; setCalibCorner(corner + 1);
+      setCalibStatus(`Captured ${ENGAGEMENT_CORNERS[corner]}. Move your palm to the ${ENGAGEMENT_CORNERS[corner + 1]} corner of the screen and capture.`);
+    } else {
+      const quad = calibPartialRef.current as EngagementQuad;
+      calibPartialRef.current = {}; calibCornerRef.current = null; setCalibCorner(null);
+      setEngagementQuad(quad); engagementQuadRef.current = quad;
+      try { localStorage.setItem('mediagesturemate.engagementQuad.v1', JSON.stringify(quad)); } catch { /* session-only */ }
+      setCalibStatus('Engagement area calibrated: your four corner positions now map to the full display.');
+    }
+  }
+  function resetEngagementArea() {
+    calibPartialRef.current = {}; calibCornerRef.current = null; setCalibCorner(null);
+    setEngagementQuad(null); engagementQuadRef.current = null;
+    localStorage.removeItem('mediagesturemate.engagementQuad.v1');
+    setCalibStatus('Engagement area reset to default gain (central 56% of frame = full display).');
+  }
+
+  function persistBindings(next: ShortcutBinding[]) {
+    shortcutBindingsRef.current = next;
+    setShortcutBindings(next);
+    try { localStorage.setItem('mediagesturemate.shortcutBindings.v1', JSON.stringify(next)); }
+    catch (error) { setDesktopMessage(`Could not save shortcut bindings: ${String(error)}`); }
+  }
+  function persistSensitivity(next: Record<string, Sensitivity>) {
+    sensitivityRef.current = next;
+    setSensitivity(next);
+    try { localStorage.setItem('mediagesturemate.sensitivity.v1', JSON.stringify(next)); } catch { /* session-only */ }
+  }
+  function adaptSensitivity(gestureId: string, kind: 'success' | 'correction') {
+    const current = sensitivityRef.current[gestureId]
+      ?? { threshold: SENSITIVITY_DEFAULT, successes: 0, corrections: 0 };
+    const next: Sensitivity = kind === 'success'
+      ? { threshold: Math.max(SENSITIVITY_MIN, current.threshold - 0.005),
+          successes: current.successes + 1, corrections: current.corrections }
+      : { threshold: Math.min(SENSITIVITY_MAX, current.threshold + 0.02),
+          successes: current.successes, corrections: current.corrections + 1 };
+    persistSensitivity({ ...sensitivityRef.current, [gestureId]: next });
+  }
+  async function executeBinding(binding: ShortcutBinding, gestureName: string) {
+    const entry = BINDING_ACTIONS.find(a => a.id === binding.actionId);
+    if (!entry || !desktopArmedRef.current || mouseOverrideActiveRef.current || trackingLostRef.current) return;
+    const action = entry.action;
+    let command = ''; let args: Record<string, unknown> = {};
+    if (action.type === 'click') { command = 'gesture_click'; args = { button: action.button, double: Boolean(action.double) }; }
+    else if (action.type === 'scroll') { command = 'gesture_scroll'; args = { steps: action.steps }; }
+    else if (action.type === 'shortcut') { command = 'gesture_shortcut'; args = { action: action.action }; }
+    else if (action.type === 'type') { command = 'gesture_type_text'; args = { text: action.text }; }
+    const ok = await runDesktopAction(command, args);
+    if (ok) {
+      setLastFiredBinding({ gestureId: binding.gestureId, text: `${gestureName} -> ${entry.label} at ${new Date().toLocaleTimeString()}` });
+      adaptSensitivity(binding.gestureId, 'success');
+    }
+  }
+
   async function toggleDesktopArm() {
     if (desktopArmedRef.current) {
       const ok = await runDesktopAction('disarm_desktop_control');
       if (ok) {
         setDesktopArmed(false); setPointerFollow(false); setPinchClickEnabled(false);
+        secondPinchRef.current = null;
       }
       return;
     }
@@ -247,6 +462,7 @@ export default function App() {
     await runDesktopAction('emergency_stop');
     setDesktopArmed(false); setPointerFollow(false); setPinchClickEnabled(false);
     pinchStartedAt.current = null; pinchFired.current = false;
+    secondPinchRef.current = null;
   }
 
   function persistGestureDefinitions(next: GestureDefinition[]) {
@@ -452,6 +668,11 @@ export default function App() {
       setGestureMatchName(calibrationActiveRef.current ? 'Waiting for a hand to calibrate' : 'No hand detected');
       setGestureMatchScore(0);
       pinchStartedAt.current = null; pinchFired.current = false;
+      secondPinchRef.current = null;
+      if (dualPointersRef.current && now - lastOverlayEmit.current >= 150) {
+        lastOverlayEmit.current = now;
+        void emit('dual-pointers', { markers: [] }).catch(() => undefined);
+      }
       if (now - lastMetricsUpdate.current >= 150) {
         lastMetricsUpdate.current = now;
         setTracking(false); setConfidence(0); setLandmarkCount(0); setStructureReadout('—'); setConfirmedHands([]); handConfirmRef.current = {}; setProjectedCursor(null);
@@ -462,9 +683,93 @@ export default function App() {
     if (now - lastCursorUpdate.current >= 50) {
       lastCursorUpdate.current = now;
       const tip = hand[8];
-      const rangeX = Math.min(1, Math.max(0, ((1 - tip.x) - 0.1) / 0.8));
-      const rangeY = Math.min(1, Math.max(0, (tip.y - 0.1) / 0.8));
+      const rangeX = clamp01(((1 - tip.x) - ENGAGEMENT_INSET) / (1 - 2 * ENGAGEMENT_INSET));
+      const rangeY = clamp01((tip.y - ENGAGEMENT_INSET) / (1 - 2 * ENGAGEMENT_INSET));
       setProjectedCursor({ x: rangeX, y: rangeY });
+    }
+    // Build 28: latest palm (mirrored display coords) feeds corner
+    // calibration capture; overlay markers + second-hand interaction run
+    // off the same mapped engagement coordinates as the primary pointer.
+    latestPalmRef.current = { x: 1 - hand[9].x, y: hand[9].y };
+    const secondaryIndex = handStates.findIndex((hs, i) => i !== activeIndex && !hs.resting);
+    const secondary = secondaryIndex >= 0 ? detectedHands[secondaryIndex] : null;
+    const secondaryScore = secondary ? (results.handedness?.[secondaryIndex]?.[0]?.score ?? 0) : 0;
+    const sideLabel = (index: number) => {
+      const name = results.handedness?.[index]?.[0]?.categoryName ?? '';
+      // MediaPipe handedness is reported for the mirrored selfie view;
+      // label as reported (Left/Right of the person facing the camera).
+      return name.startsWith('L') ? 'L' : name.startsWith('R') ? 'R' : `H${index + 1}`;
+    };
+    const pinchOf = (h: typeof hand) => Math.hypot(h[4].x - h[8].x, h[4].y - h[8].y) < 0.045;
+    if (dualPointersRef.current && now - lastOverlayEmit.current >= 16) {
+      lastOverlayEmit.current = now;
+      const markers = detectedHands.map((h, i) => {
+        const mapped = mapEngagement(1 - h[9].x, h[9].y, engagementQuadRef.current);
+        return { side: sideLabel(i), x: mapped.x, y: mapped.y, pinch: pinchOf(h),
+                 primary: i === activeIndex, resting: handStates[i]?.resting ?? false };
+      });
+      void emit('dual-pointers', { markers }).catch(() => undefined);
+    }
+    // Second hand point-of-interaction. Pinch = touch down/move/up via
+    // Rust touch injection; if that is unavailable on this machine the
+    // mode readout says so and a pinch tap clicks at the marker point
+    // through the existing pointer path. Guards mirror the primary hand.
+    if (dualPointersRef.current && secondary && desktopArmedRef.current
+        && !mouseOverrideActiveRef.current && !aslGuardRef.current && secondaryScore >= 0.78) {
+      const secondStructure = recognizeHandStructure(secondary as HandLandmark[]);
+      const secondMiddleOnly = secondStructure !== null && secondStructure.fingers[2].curl < 0.3
+        && [1, 3, 4].every(i => secondStructure.fingers[i].curl > 0.55);
+      const rawSecond = mapEngagement(1 - secondary[9].x, secondary[9].y, engagementQuadRef.current);
+      const prevSecond = secondSmoothRef.current;
+      const secondSpeed = prevSecond ? Math.hypot(rawSecond.x - prevSecond.x, rawSecond.y - prevSecond.y) : 1;
+      const secondAlpha = Math.max(0.55, Math.min(0.95, secondSpeed * 14));
+      const secondPos = prevSecond
+        ? { x: prevSecond.x + (rawSecond.x - prevSecond.x) * secondAlpha,
+            y: prevSecond.y + (rawSecond.y - prevSecond.y) * secondAlpha }
+        : rawSecond;
+      secondSmoothRef.current = secondPos;
+      const pinching = pinchOf(secondary) && !secondMiddleOnly;
+      const sendSecond = (phase: 'hover' | 'down' | 'move' | 'up') => {
+        invoke<string>('gesture_second_pointer', { x: secondPos.x, y: secondPos.y, phase })
+          .then(mode => setSecondModeBoth(mode === 'touch' ? 'touch' : 'fallback'))
+          .catch(error => {
+            setSecondModeBoth('fallback');
+            if (now - lastPointerError.current >= 2000) {
+              lastPointerError.current = now;
+              setDesktopMessage(`Second pointer touch injection failed (${String(error)}); overlay + click fallback active.`);
+            }
+          });
+      };
+      if (pinching && !secondPinchRef.current) {
+        secondPinchRef.current = { downAt: now, x: secondPos.x, y: secondPos.y };
+        lastSecondUpdate.current = now;
+        if (secondModeRef.current !== 'fallback') sendSecond('down');
+      } else if (pinching && secondPinchRef.current) {
+        secondPinchRef.current.x = secondPos.x; secondPinchRef.current.y = secondPos.y;
+        if (secondModeRef.current === 'touch' && now - lastSecondUpdate.current >= 16) {
+          lastSecondUpdate.current = now; sendSecond('move');
+        }
+      } else if (!pinching && secondPinchRef.current) {
+        const held = now - secondPinchRef.current.downAt;
+        const at = { x: secondPinchRef.current.x, y: secondPinchRef.current.y };
+        secondPinchRef.current = null;
+        if (secondModeRef.current === 'touch') sendSecond('up');
+        else if (held >= 120) {
+          // Fallback tap: move the real pointer to the marker and click.
+          void invoke('gesture_move_pointer', at)
+            .then(() => invoke('gesture_click', { button: 'left', double: false }))
+            .catch(error => setDesktopMessage(String(error)));
+        }
+      } else if (!pinching && secondModeRef.current !== 'fallback'
+          && now - lastSecondUpdate.current >= 50) {
+        lastSecondUpdate.current = now; sendSecond('hover');
+      }
+    } else if (secondPinchRef.current && secondModeRef.current === 'touch') {
+      // Hand lost / disarmed mid-contact: end the touch contact cleanly.
+      const at = secondPinchRef.current; secondPinchRef.current = null;
+      void invoke('gesture_second_pointer', { x: at.x, y: at.y, phase: 'up' }).catch(() => undefined);
+    } else {
+      secondPinchRef.current = null;
     }
     const structure = recognizeHandStructure(hand as HandLandmark[]);
     lastHandRef.current = hand as HandLandmark[];
@@ -524,7 +829,7 @@ export default function App() {
         if (score > bestScore) { bestScore = score; bestGesture = definition; }
       }
     }
-    if (bestGesture && bestScore >= 0.82) {
+    if (bestGesture && bestScore >= effectiveThreshold(bestGesture, sensitivityRef.current)) {
       if (gestureExecutionBusyRef.current && executingGestureIdRef.current !== bestGesture.id) { trackingLostRef.current = true; }
       else if (handScore >= 0.78 && descriptor) { trackingLostRef.current = false; }
       setGestureMatchName(bestGesture.name);
@@ -540,6 +845,11 @@ export default function App() {
         firedGestureRef.current = bestGesture.id;
         lastGestureExecution.current[bestGesture.id] = now;
         void executeGestureSequence(bestGesture);
+        // Build 28: enabled shortcut bindings for this gesture fire once
+        // per recognition, under the same hold/cooldown/armed/guards gate.
+        const firedBindings = shortcutBindingsRef.current.filter(b => b.enabled && b.gestureId === bestGesture.id);
+        if (firedBindings.length === 0) adaptSensitivity(bestGesture.id, 'success');
+        for (const binding of firedBindings) void executeBinding(binding, bestGesture.name);
       }
     } else {
       if (gestureExecutionBusyRef.current) trackingLostRef.current = true;
@@ -584,23 +894,33 @@ export default function App() {
             : 'Hand cursor active — moving the Windows pointer with your palm.');
     }
     if (desktopArmedRef.current && !mouseOverrideActiveRef.current && handScore >= 0.78) {
-      if (pointerFollowRef.current && !mouseOverrideActiveRef.current && now - lastPointerUpdate.current >= 45 && !pointerBusy.current) {
-        // The preview is mirrored, so invert X to match the user's visible hand movement.
-        const palm = hand[9];
-        const rawX = Math.max(0, Math.min(1, (1 - palm.x - 0.12) / 0.76));
-        const rawY = Math.max(0, Math.min(1, (palm.y - 0.12) / 0.76));
-        // Dynamic control: velocity-adaptive smoothing — slow moves are
-        // steadied for precision, fast moves track near-immediately so
-        // drag-and-drop transitions stay smooth without lag.
+      if (pointerFollowRef.current && now - lastPointerUpdate.current >= 16) {
+        // Build 28 latency cuts: 16 ms throttle (~60 updates/s), smoothing
+        // floor 0.55, one-frame velocity prediction, fire-and-forget send
+        // (no busy gate; errors surfaced throttled). Mapping is the
+        // full-screen engagement area (default central-56% gain or the
+        // calibrated quad), edge-clamped.
+        const mapped = mapEngagement(1 - hand[9].x, hand[9].y, engagementQuadRef.current);
         const prev = smoothPointerRef.current;
-        const speed = prev ? Math.hypot(rawX - prev.x, rawY - prev.y) : 1;
-        const alpha = Math.max(0.25, Math.min(0.95, speed * 14));
-        const x = prev ? prev.x + (rawX - prev.x) * alpha : rawX;
-        const y = prev ? prev.y + (rawY - prev.y) * alpha : rawY;
-        smoothPointerRef.current = { x, y };
+        const speed = prev ? Math.hypot(mapped.x - prev.x, mapped.y - prev.y) : 1;
+        const alpha = Math.max(0.55, Math.min(0.95, speed * 14));
+        const sx = prev ? prev.x + (mapped.x - prev.x) * alpha : mapped.x;
+        const sy = prev ? prev.y + (mapped.y - prev.y) * alpha : mapped.y;
+        const vel = pointerVelocityRef.current;
+        const dt = vel ? Math.max(1, now - vel.t) / 1000 : 0.016;
+        const vx = prev ? (sx - prev.x) / dt : 0;
+        const vy = prev ? (sy - prev.y) / dt : 0;
+        pointerVelocityRef.current = { vx, vy, t: now };
+        smoothPointerRef.current = { x: sx, y: sy };
+        const x = clamp01(sx + vx * 0.016);
+        const y = clamp01(sy + vy * 0.016);
         lastPointerUpdate.current = now;
-        pointerBusy.current = true;
-        invoke('gesture_move_pointer', { x, y }).catch(error => { setPointerStatus(`Hand cursor blocked: ${String(error)}`); setDesktopMessage(String(error)); }).finally(() => { pointerBusy.current = false; });
+        invoke('gesture_move_pointer', { x, y }).catch(error => {
+          if (now - lastPointerError.current >= 2000) {
+            lastPointerError.current = now;
+            setPointerStatus(`Hand cursor blocked: ${String(error)}`); setDesktopMessage(String(error));
+          }
+        });
       }
       if (pinchClickEnabledRef.current && !mouseOverrideActiveRef.current) {
         const pinchDistance = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y);
@@ -826,8 +1146,8 @@ export default function App() {
     const sources = (await navigator.mediaDevices.enumerateDevices().catch(() => [] as MediaDeviceInfo[]))
       .filter(device => device.kind === 'videoinput');
     const attempts: MediaStreamConstraints[] = [
-      ...sources.filter(d => d.deviceId).map(d => ({ video: { deviceId: { exact: d.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })),
-      { video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      ...sources.filter(d => d.deviceId).map(d => ({ video: { deviceId: { exact: d.deviceId }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })),
+      { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
       { video: true, audio: false },
     ];
     let lastError: unknown = null;
@@ -970,8 +1290,8 @@ export default function App() {
               <div className="operable-range" />
               {perfReadout && <div className="projected-perf">{perfReadout}</div>}
               {projectedCursor && <>
-                <div className="projected-cursor" style={{ left: `${10 + projectedCursor.x * 80}%`, top: `${10 + projectedCursor.y * 80}%` }} />
-                <div className="projected-label" style={{ left: `${10 + projectedCursor.x * 80}%`, top: `${10 + projectedCursor.y * 80}%` }}>{gestureMatchName} · {gestureMatchScore}%</div>
+                <div className="projected-cursor" style={{ left: `${22 + projectedCursor.x * 56}%`, top: `${22 + projectedCursor.y * 56}%` }} />
+                <div className="projected-label" style={{ left: `${22 + projectedCursor.x * 56}%`, top: `${22 + projectedCursor.y * 56}%` }}>{gestureMatchName} · {gestureMatchScore}%</div>
               </>}
             </div>}
           </div>
@@ -1083,6 +1403,62 @@ export default function App() {
       </section></SectionBoundary>
 
 
+      <SectionBoundary name="Gesture shortcuts"><section className="panel gesture-builder-panel" id="region-shortcuts">
+        <div className="panel-head"><div><span className="panel-kicker">DEFINE · BIND · FIRE</span><h3>Gesture shortcut bindings</h3></div><div className="status"><i/>{shortcutBindings.length} BOUND</div></div>
+        <p className="control-intro">Define a gesture above (recognition form preset, 15-sample calibration, or still-photo template), then bind it here to one desktop action. Bindings ship empty — nothing is pre-bound. A matched gesture fires its bound action once per recognition, only while desktop control is armed; middle-finger, ASL/video, resting, and physical-mouse guards still apply.</p>
+        <div className="gesture-builder-grid">
+          <div className="control-card">
+            <div className="control-card-title"><Hand size={17}/><b>1 · Gesture</b></div>
+            <div className="shortcut-buttons">
+              {['Open palm','Fist','Pinch','Point','Slider pose','Flat swipe-rest'].map(form => <button key={form} className="secondary-button" disabled={!cameraOn || desktopArmed || calibrationActive} onClick={() => { setGestureName(form); setGestureActions([{ type: 'click', button: 'left' }]); setDesktopMessage(`Form "${form}" selected — capture it with Start 15-sample calibration or Capture still photo in Region 1/2, then bind it here.`); }}>{form}</button>)}
+            </div>
+            <select className="type-test" aria-label="Defined gesture to bind" value={bindingGestureId} onChange={event => setBindingGestureId(event.target.value)}>
+              <option value="">Select a defined gesture…</option>
+              {gestureDefinitions.map(definition => <option key={definition.id} value={definition.id}>{definition.name} ({definition.sampleCount ?? 15} samples)</option>)}
+            </select>
+            {gestureDefinitions.length === 0 && <span className="mini-status">No defined gestures yet — calibrate one first; it will appear here.</span>}
+            <div className="control-card-title"><Keyboard size={17}/><b>2 · Action / shortcut</b></div>
+            <select className="type-test" aria-label="Action to bind" value={bindingActionId} onChange={event => setBindingActionId(event.target.value)}>
+              {BINDING_ACTIONS.map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+            </select>
+            <button className="primary-button" disabled={!bindingGestureId} onClick={() => {
+              persistBindings([...shortcutBindings, { id: `binding-${Date.now()}`, gestureId: bindingGestureId, actionId: bindingActionId, enabled: true, createdAt: Date.now() }]);
+              setDesktopMessage('Shortcut binding added. Arm desktop control and hold the gesture to fire it.');
+            }}>Add binding</button>
+            <div className="mini-status">Last fired: {lastFiredBinding?.text ?? 'none yet'}</div>
+            {lastFiredBinding && <button className="secondary-button" onClick={() => { adaptSensitivity(lastFiredBinding.gestureId, 'correction'); setDesktopMessage('Correction recorded: that gesture now needs a closer match (threshold raised).'); }}>That firing was wrong — raise its threshold</button>}
+          </div>
+          <div className="control-card">
+            <div className="control-card-title"><Activity size={17}/><b>Bindings + adaptive sensitivity</b></div>
+            <div className="gesture-library-list">
+              {shortcutBindings.length === 0 && <span className="empty-library">No bindings yet. Example of the kind of interactivity: define a flat-palm form, bind it to Home Page — only if you choose to.</span>}
+              {shortcutBindings.map(binding => {
+                const gesture = gestureDefinitions.find(d => d.id === binding.gestureId);
+                return <div className="saved-gesture" key={binding.id}>
+                  <label><input type="checkbox" checked={binding.enabled} onChange={event => persistBindings(shortcutBindings.map(b => b.id === binding.id ? { ...b, enabled: event.target.checked } : b))} />
+                  <span><b>{gesture?.name ?? '(gesture deleted)'}</b><small>fires once per recognition while armed</small></span></label>
+                  <select className="type-test" aria-label="Bound action" value={binding.actionId} onChange={event => persistBindings(shortcutBindings.map(b => b.id === binding.id ? { ...b, actionId: event.target.value } : b))}>
+                    {BINDING_ACTIONS.map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                  </select>
+                  <button className="remove-action" aria-label="Delete binding" onClick={() => persistBindings(shortcutBindings.filter(b => b.id !== binding.id))}>×</button>
+                </div>;
+              })}
+            </div>
+            {gestureDefinitions.map(definition => {
+              const sens = sensitivity[definition.id] ?? { threshold: SENSITIVITY_DEFAULT, successes: 0, corrections: 0 };
+              const effective = effectiveThreshold(definition, sensitivity);
+              return <div key={definition.id}>
+                <div className="mini-status">{definition.name}: threshold {Math.round(sens.threshold * 100)}% · effective {Math.round(effective * 100)}% · {definition.sampleCount ?? 15} samples · {sens.successes} confirmed · {sens.corrections} corrections</div>
+                <input type="range" min={65} max={95} step={1} value={Math.round(sens.threshold * 100)} aria-label={`Sensitivity threshold for ${definition.name}`} style={{ width: '100%' }}
+                  onChange={event => persistSensitivity({ ...sensitivity, [definition.id]: { ...sens, threshold: Number(event.target.value) / 100 } })} />
+                <button className="secondary-button" onClick={() => { const next = { ...sensitivity }; delete next[definition.id]; persistSensitivity(next); }}>Reset sensitivity: {definition.name}</button>
+              </div>;
+            })}
+            <div className="mini-status">Sensitivity learns from use, bounded 65–95%: confirmed firing lowers the threshold slightly, a correction raises it, and each extra 15 training samples lowers the effective threshold (max −5%). Slider overrides the stored value.</div>
+          </div>
+        </div>
+      </section></SectionBoundary>
+
       <SectionBoundary name="Desktop control + accessibility"><section className="panel desktop-panel" id="region-accessibility">
         <div className="panel-head"><div><span className="panel-kicker">NATIVE WINDOWS ACCESSIBILITY</span><h3>Desktop control</h3></div><div className={`status ${desktopArmed ? 'on' : ''}`}><i/>{desktopArmed ? 'ARMED' : 'DISARMED'}</div></div>
         <p className="control-intro">Arm only when you are ready for MediaGestureMate to affect other Windows applications. Start with manual tests; enable hand-driven pointer and pinch-click separately.</p>
@@ -1101,6 +1477,14 @@ export default function App() {
             <p>Move your palm through the camera preview to move the Windows pointer. Requires a detected hand and 78% handedness confidence.</p>
             <button className="secondary-button" disabled={!cameraOn} onClick={() => { setPointerFollow(v => !v); setPointerStatus(pointerFollow ? 'Hand cursor off.' : desktopArmed ? 'Hand cursor enabled — hold your palm toward the camera.' : 'Hand cursor enabled but desktop control is not armed — arm it to move the Windows pointer.'); }}>{pointerFollow ? 'Pause hand cursor' : 'Enable hand cursor'}</button>
             <div className="mini-status">{pointerStatus}</div>
+            <button className="secondary-button" disabled={!cameraOn} onClick={toggleDualPointers}>{dualPointers ? 'Disable dual pointers (overlay)' : 'Enable dual pointers (overlay)'}</button>
+            <div className="mini-status">Second-hand mode: {secondMode === 'touch' ? 'touch injection' : secondMode === 'fallback' ? 'overlay + click fallback' : 'not yet determined — enable dual pointers, arm, show second hand'}</div>
+            <div className="mini-status">{calibStatus}</div>
+            {calibCorner === null
+              ? <button className="secondary-button" disabled={!cameraOn} onClick={() => { calibPartialRef.current = {}; calibCornerRef.current = 0; setCalibCorner(0); setCalibStatus('Move your palm to the top-left corner of the screen and capture.'); }}>Calibrate engagement area</button>
+              : <><button className="secondary-button" onClick={captureEngagementCorner}>Capture {ENGAGEMENT_CORNERS[calibCorner]} corner</button>
+                 <button className="secondary-button" onClick={resetEngagementArea}>Cancel calibration</button></>}
+            {engagementQuad && calibCorner === null && <button className="secondary-button" onClick={resetEngagementArea}>Reset engagement area to default</button>}
             <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_click', {button:'left', double:false})}>Test left click</button>
             <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_click', {button:'right', double:false})}>Test right click</button>
             <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_scroll', {steps:-2})}>Scroll up</button>

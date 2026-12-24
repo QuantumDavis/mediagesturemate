@@ -16,7 +16,22 @@
         "width": 1180,
         "height": 760,
         "minWidth": 960,
-        "minHeight": 680
+        "minHeight": 680,
+        "label": "main"
+      },
+      {
+        "label": "overlay",
+        "title": "MediaGestureMate Overlay",
+        "url": "index.html?overlay=1",
+        "fullscreen": true,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "resizable": false,
+        "shadow": false
       }
     ],
     "security": {

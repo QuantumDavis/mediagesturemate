@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"Build 28: dual-pointer overlay events between main and overlay windows.","identifier":"default","permissions":["core:event:allow-emit","core:event:allow-listen","core:event:allow-unlisten"],"windows":["main","overlay"]}
