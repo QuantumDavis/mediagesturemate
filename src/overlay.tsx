@@ -1,11 +1,16 @@
-import { useEffect, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
+import { useEffect, useRef, useState } from 'react';
+import { emit, listen } from '@tauri-apps/api/event';
 
-// Build 28 dual-pointer overlay: transparent, always-on-top, click-through
-// fullscreen window (see tauri.conf.json "overlay" window). The main window
-// emits 'dual-pointers' at pointer-update rate with one marker per tracked
-// hand in full-display 0-1 coordinates. This page only draws; it never
-// receives input (ignore-cursor-events is set natively).
+// Build 28 dual-pointer overlay: transparent, always-on-top, click-through,
+// non-activating fullscreen window (see tauri.conf.json "overlay" window +
+// Rust WS_EX_NOACTIVATE). The main window emits 'dual-pointers' at
+// pointer-update rate with one marker per tracked hand in full-display 0-1
+// coordinates, plus hovering-keyboard state. This page never receives OS
+// input (ignore-cursor-events + WS_EX_TRANSPARENT); keyboard interaction is
+// hit-tested here from hand-marker positions: hover highlights the key
+// under either hand, pinch selects it, optional 600 ms dwell selects too.
+// Selections emit 'overlay-key' to the main window, which types them into
+// the focused app (this window never takes focus, so focus stays there).
 type Marker = {
   side: string;        // 'L' | 'R' from MediaPipe handedness
   x: number; y: number; // 0-1 across the full display
@@ -13,11 +18,56 @@ type Marker = {
   primary: boolean;    // drives the real Windows pointer
   resting: boolean;
 };
+type KeyboardState = { visible: boolean; dwell: boolean };
 
 const SIDE_COLORS: Record<string, string> = { L: '#4bd6b0', R: '#ffd21f' };
+const DWELL_MS = 600;
+
+// Panel rect in full-display 0-1 coords. MUST match KEYBOARD_PANEL in
+// App.tsx (main suppresses pointer/touch clicks over this rect).
+const KEYBOARD_PANEL = { left: 0.14, top: 0.60, right: 0.86, bottom: 0.97 };
+
+type KeyDef = {
+  id: string; label: string;
+  text?: string;   // typed via desktop_type_text (case applied for letters)
+  action?: string; // desktop_shortcut action name
+  // Panel-relative rect, 0-1 within KEYBOARD_PANEL.
+  x: number; y: number; w: number; h: number;
+};
+const ROW_H = 0.25;
+function letterRow(letters: string, row: number, x0: number, keyW: number): KeyDef[] {
+  return letters.split('').map((letter, i) => ({
+    id: letter, label: letter, text: letter.toLowerCase(),
+    x: x0 + i * keyW, y: row * ROW_H, w: keyW, h: ROW_H,
+  }));
+}
+const KEYS: KeyDef[] = [
+  ...letterRow('QWERTYUIOP', 0, 0, 0.1),
+  ...letterRow('ASDFGHJKL', 1, 0.02, 0.095),
+  { id: 'enter', label: 'Enter', action: 'enter', x: 0.875, y: ROW_H, w: 0.125, h: ROW_H },
+  { id: 'shift', label: 'Shift', x: 0, y: 2 * ROW_H, w: 0.14, h: ROW_H },
+  ...letterRow('ZXCVBNM', 2, 0.14, 0.095),
+  { id: 'backspace', label: '⌫', action: 'backspace', x: 0.805, y: 2 * ROW_H, w: 0.195, h: ROW_H },
+  { id: 'space', label: 'Space', action: 'space', x: 0.22, y: 3 * ROW_H, w: 0.56, h: ROW_H },
+];
+
+function keyAt(marker: Marker): KeyDef | null {
+  const px = (marker.x - KEYBOARD_PANEL.left) / (KEYBOARD_PANEL.right - KEYBOARD_PANEL.left);
+  const py = (marker.y - KEYBOARD_PANEL.top) / (KEYBOARD_PANEL.bottom - KEYBOARD_PANEL.top);
+  if (px < 0 || px > 1 || py < 0 || py > 1) return null;
+  return KEYS.find(k => px >= k.x && px < k.x + k.w && py >= k.y && py < k.y + k.h) ?? null;
+}
 
 export default function Overlay() {
   const [markers, setMarkers] = useState<Marker[]>([]);
+  const [keyboard, setKeyboard] = useState<KeyboardState>({ visible: false, dwell: false });
+  const [shift, setShift] = useState(false);
+  const shiftRef = useRef(false);
+  const keyboardRef = useRef(keyboard);
+  keyboardRef.current = keyboard;
+  // Per-side interaction state: previous pinch (edge detect) and dwell timer.
+  const prevPinchRef = useRef<Record<string, boolean>>({});
+  const dwellRef = useRef<Record<string, { keyId: string; since: number; fired: boolean }>>({});
 
   useEffect(() => {
     // style.css paints an opaque app background; the overlay must not.
@@ -25,15 +75,94 @@ export default function Overlay() {
     document.body.style.background = 'transparent';
     document.body.style.minWidth = '0';
     document.body.style.overflow = 'hidden';
-    let unlisten: (() => void) | undefined;
-    listen<{ markers: Marker[] }>('dual-pointers', event => {
-      setMarkers(Array.isArray(event.payload?.markers) ? event.payload.markers : []);
-    }).then(fn => { unlisten = fn; }).catch(() => undefined);
-    return () => { unlisten?.(); };
+    const unlisteners: (() => void)[] = [];
+    const selectKey = (key: KeyDef, via: string) => {
+      if (key.id === 'shift') {
+        shiftRef.current = !shiftRef.current;
+        setShift(shiftRef.current);
+        void emit('overlay-key', { key: 'Shift', action: '', via }).catch(() => undefined);
+        return;
+      }
+      const text = key.text
+        ? (shiftRef.current ? key.text.toUpperCase() : key.text)
+        : key.label;
+      void emit('overlay-key', { key: text, action: key.action ?? '', via }).catch(() => undefined);
+    };
+    listen<{ markers: Marker[]; keyboard?: KeyboardState }>('dual-pointers', event => {
+      const next = Array.isArray(event.payload?.markers) ? event.payload.markers : [];
+      setMarkers(next);
+      if (event.payload?.keyboard) setKeyboard(event.payload.keyboard);
+      const kb = event.payload?.keyboard ?? keyboardRef.current;
+      if (!kb.visible) { prevPinchRef.current = {}; dwellRef.current = {}; return; }
+      const now = performance.now();
+      for (const marker of next) {
+        if (marker.resting) continue;
+        const key = keyAt(marker);
+        const wasPinch = prevPinchRef.current[marker.side] ?? false;
+        if (key && marker.pinch && !wasPinch) selectKey(key, 'pinch');
+        prevPinchRef.current[marker.side] = marker.pinch;
+        if (kb.dwell) {
+          const dwell = dwellRef.current[marker.side];
+          if (!key) { delete dwellRef.current[marker.side]; }
+          else if (!dwell || dwell.keyId !== key.id) {
+            dwellRef.current[marker.side] = { keyId: key.id, since: now, fired: false };
+          } else if (!dwell.fired && now - dwell.since >= DWELL_MS) {
+            dwell.fired = true;
+            selectKey(key, 'dwell');
+          }
+        }
+      }
+    }).then(fn => unlisteners.push(fn)).catch(() => undefined);
+    listen<KeyboardState>('overlay-keyboard', event => {
+      if (event.payload) setKeyboard(event.payload);
+    }).then(fn => unlisteners.push(fn)).catch(() => undefined);
+    return () => { unlisteners.forEach(fn => fn()); };
   }, []);
+
+  const hovered = new Map<string, string>(); // keyId -> side color
+  if (keyboard.visible) {
+    for (const marker of markers) {
+      if (marker.resting) continue;
+      const key = keyAt(marker);
+      if (key) hovered.set(key.id, SIDE_COLORS[marker.side] ?? '#9aa9b5');
+    }
+  }
 
   return (
     <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', background: 'transparent' }}>
+      {keyboard.visible && (
+        <div style={{
+          position: 'absolute',
+          left: `${KEYBOARD_PANEL.left * 100}%`, top: `${KEYBOARD_PANEL.top * 100}%`,
+          width: `${(KEYBOARD_PANEL.right - KEYBOARD_PANEL.left) * 100}%`,
+          height: `${(KEYBOARD_PANEL.bottom - KEYBOARD_PANEL.top) * 100}%`,
+          background: 'rgba(18,25,34,0.92)', border: '1px solid #29333d',
+          borderRadius: 10, boxShadow: '0 4px 24px rgba(0,0,0,0.6)',
+        }}>
+          {KEYS.map(key => {
+            const hoverColor = hovered.get(key.id);
+            const active = key.id === 'shift' && shift;
+            const label = key.text && shift ? key.label.toUpperCase() : key.label;
+            return (
+              <div key={key.id} style={{
+                position: 'absolute',
+                left: `${key.x * 100}%`, top: `${key.y * 100}%`,
+                width: `${key.w * 100}%`, height: `${key.h * 100}%`,
+                padding: 3, boxSizing: 'border-box',
+              }}>
+                <div style={{
+                  width: '100%', height: '100%', borderRadius: 6,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  font: "600 20px 'Segoe UI'",
+                  color: hoverColor || active ? '#0c1017' : '#e8eef2',
+                  background: hoverColor ?? (active ? '#54d2ad' : '#151e28'),
+                  border: `1px solid ${hoverColor ?? '#29333d'}`,
+                }}>{label}</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {markers.map((marker, index) => {
         const color = SIDE_COLORS[marker.side] ?? '#9aa9b5';
         const size = marker.pinch ? 22 : 30;

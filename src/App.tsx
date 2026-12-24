@@ -1,6 +1,6 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { Camera, CameraOff, Hand, ShieldCheck, Activity, Settings, CircleStop, MousePointer2, Mouse, Keyboard, Volume2, Power, ShieldAlert } from 'lucide-react';
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { averageDescriptors, describeAction, describeHand, isGestureDefinition, JOINT_GROUPS, scoreTemplate, type GestureAction, type GestureDefinition, type HandLandmark } from './gestureEngine';
@@ -53,6 +53,13 @@ class SectionBoundary extends Component<{ name: string; children: ReactNode }, {
 type EngagementPoint = { x: number; y: number };
 type EngagementQuad = { tl: EngagementPoint; tr: EngagementPoint; br: EngagementPoint; bl: EngagementPoint };
 const ENGAGEMENT_INSET = 0.22; // (1 - 2*0.22) = 0.56 of frame -> full display
+// Hovering-keyboard panel rect in full-display 0-1 coords. MUST match
+// KEYBOARD_PANEL in overlay.tsx: main uses it to suppress pointer/touch
+// clicks while a hand is over the keyboard (pinch there selects a key).
+const KEYBOARD_PANEL = { left: 0.14, top: 0.60, right: 0.86, bottom: 0.97 };
+const overKeyboardPanel = (p: EngagementPoint) =>
+  p.x >= KEYBOARD_PANEL.left && p.x <= KEYBOARD_PANEL.right &&
+  p.y >= KEYBOARD_PANEL.top && p.y <= KEYBOARD_PANEL.bottom;
 function clamp01(v: number) { return Math.max(0, Math.min(1, v)); }
 function mapEngagement(px: number, py: number, quad: EngagementQuad | null): EngagementPoint {
   if (!quad) {
@@ -241,6 +248,10 @@ export default function App() {
   const [calibStatus, setCalibStatus] = useState('Engagement area: default gain (central 56% of frame = full display).');
   const [aslGuard, setAslGuard] = useState(false);
   const [keyboardOverlay, setKeyboardOverlay] = useState(false);
+  const keyboardOverlayRef = useRef(false);
+  const [keyboardDwell, setKeyboardDwell] = useState(false);
+  const keyboardDwellRef = useRef(false);
+  const [lastKeyboardKey, setLastKeyboardKey] = useState('—');
   const [displayHeight, setDisplayHeight] = useState(400);
   const [loopDiagnostics, setLoopDiagnostics] = useState('Loop: not started · frames 0 · last detect: —');
   const frameCountRef = useRef(0);
@@ -390,12 +401,57 @@ export default function App() {
     setDualPointers(next);
     dualPointersRef.current = next;
     if (!next) { secondPinchRef.current = null; secondSmoothRef.current = null; }
-    try { await invoke('set_overlay_visible', { visible: next }); }
+    try { await invoke('set_overlay_visible', { visible: next || keyboardOverlayRef.current }); }
     catch (error) { setDesktopMessage(`Overlay window unavailable: ${String(error)}`); }
     setDesktopMessage(next
       ? 'Dual pointers on: primary hand drives the Windows pointer; second hand gets its own point-of-interaction (touch injection, or overlay + click fallback).'
-      : 'Dual pointers off. Overlay hidden.');
+      : keyboardOverlayRef.current ? 'Dual pointers off. Overlay stays up for the hovering keyboard.' : 'Dual pointers off. Overlay hidden.');
   }
+  // Hovering keyboard lives in the overlay window (non-activating, so the
+  // target app keeps focus). Overlay hit-tests hand markers against keys
+  // and emits 'overlay-key'; main types it here under armed + guards.
+  async function syncOverlayWindow() {
+    const visible = dualPointersRef.current || keyboardOverlayRef.current;
+    try { await invoke('set_overlay_visible', { visible }); }
+    catch (error) { setDesktopMessage(`Overlay window unavailable: ${String(error)}`); }
+    void emit('overlay-keyboard', { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current }).catch(() => undefined);
+  }
+  async function toggleKeyboardOverlay() {
+    const next = !keyboardOverlayRef.current;
+    keyboardOverlayRef.current = next; setKeyboardOverlay(next);
+    await syncOverlayWindow();
+    setDesktopMessage(next
+      ? 'Hovering keyboard shown on the overlay. Hover a key with either hand and pinch to type into the focused app; desktop control must be armed.'
+      : 'Hovering keyboard hidden.');
+  }
+  async function toggleKeyboardDwell() {
+    const next = !keyboardDwellRef.current;
+    keyboardDwellRef.current = next; setKeyboardDwell(next);
+    void emit('overlay-keyboard', { visible: keyboardOverlayRef.current, dwell: next }).catch(() => undefined);
+  }
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<{ key: string; action?: string; via?: string }>('overlay-key', event => {
+      const { key, action } = event.payload ?? { key: '' };
+      if (!key || !keyboardOverlayRef.current) return;
+      if (key === 'Shift') { setLastKeyboardKey('Shift (toggled in overlay)'); return; }
+      if (!desktopArmedRef.current) {
+        setLastKeyboardKey(`${key} (not typed — desktop control not armed)`);
+        setDesktopMessage('Hovering keyboard: arm desktop control to type into the focused app.');
+        return;
+      }
+      if (mouseOverrideActiveRef.current || aslGuardRef.current) {
+        setLastKeyboardKey(`${key} (not typed — guard active)`);
+        return;
+      }
+      setLastKeyboardKey(key);
+      if (action) void runDesktopAction('desktop_shortcut', { action });
+      else void runDesktopAction('desktop_type_text', { text: key });
+    }).then(fn => { unlisten = fn; }).catch(() => undefined);
+    return () => { unlisten?.(); };
+    // runDesktopAction/refs are stable enough for this listener's lifetime.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   function captureEngagementCorner() {
     const corner = calibCornerRef.current;
     const palm = latestPalmRef.current;
@@ -682,9 +738,9 @@ export default function App() {
       setGestureMatchScore(0);
       pinchStartedAt.current = null; pinchFired.current = false;
       secondPinchRef.current = null;
-      if (dualPointersRef.current && now - lastOverlayEmit.current >= 150) {
+      if ((dualPointersRef.current || keyboardOverlayRef.current) && now - lastOverlayEmit.current >= 150) {
         lastOverlayEmit.current = now;
-        void emit('dual-pointers', { markers: [] }).catch(() => undefined);
+        void emit('dual-pointers', { markers: [], keyboard: { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current } }).catch(() => undefined);
       }
       if (now - lastMetricsUpdate.current >= 150) {
         lastMetricsUpdate.current = now;
@@ -714,20 +770,22 @@ export default function App() {
       return name.startsWith('L') ? 'L' : name.startsWith('R') ? 'R' : `H${index + 1}`;
     };
     const pinchOf = (h: typeof hand) => Math.hypot(h[4].x - h[8].x, h[4].y - h[8].y) < 0.045;
-    if (dualPointersRef.current && now - lastOverlayEmit.current >= 16) {
+    if ((dualPointersRef.current || keyboardOverlayRef.current) && now - lastOverlayEmit.current >= 16) {
       lastOverlayEmit.current = now;
       const markers = detectedHands.map((h, i) => {
         const mapped = mapEngagement(1 - h[9].x, h[9].y, engagementQuadRef.current);
         return { side: sideLabel(i), x: mapped.x, y: mapped.y, pinch: pinchOf(h),
                  primary: i === activeIndex, resting: handStates[i]?.resting ?? false };
       });
-      void emit('dual-pointers', { markers }).catch(() => undefined);
+      void emit('dual-pointers', { markers, keyboard: { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current } }).catch(() => undefined);
     }
     // Second hand point-of-interaction. Pinch = touch down/move/up via
     // Rust touch injection; if that is unavailable on this machine the
     // mode readout says so and a pinch tap clicks at the marker point
     // through the existing pointer path. Guards mirror the primary hand.
-    if (dualPointersRef.current && secondary && desktopArmedRef.current
+    const secondaryOverKeyboard = keyboardOverlayRef.current && secondary
+      ? overKeyboardPanel(mapEngagement(1 - secondary[9].x, secondary[9].y, engagementQuadRef.current)) : false;
+    if (dualPointersRef.current && secondary && !secondaryOverKeyboard && desktopArmedRef.current
         && !mouseOverrideActiveRef.current && !aslGuardRef.current && secondaryScore >= 0.78) {
       const secondStructure = recognizeHandStructure(secondary as HandLandmark[]);
       const secondMiddleOnly = secondStructure !== null && secondStructure.fingers[2].curl < 0.3
@@ -935,7 +993,9 @@ export default function App() {
           }
         });
       }
-      if (pinchClickEnabledRef.current && !mouseOverrideActiveRef.current) {
+      const primaryOverKeyboard = keyboardOverlayRef.current
+        && overKeyboardPanel(mapEngagement(1 - hand[9].x, hand[9].y, engagementQuadRef.current));
+      if (pinchClickEnabledRef.current && !mouseOverrideActiveRef.current && !primaryOverKeyboard) {
         const pinchDistance = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y);
         if (pinchDistance < 0.045 && !middleOnly && !aslGuardRef.current) {
           if (pinchStartedAt.current === null) pinchStartedAt.current = now;
@@ -1529,8 +1589,9 @@ export default function App() {
             <div className="mini-status">{sliderReadout}</div>
             <div className="mini-status">Input device: this PC's camera only. Phone/video hands are not interface input.</div>
             <button className="secondary-button" onClick={() => setAslGuard(v => !v)}>{aslGuard ? 'ASL/video guard ON — gestures paused' : 'Enable ASL/video guard'}</button>
-            <button className="secondary-button" onClick={() => setKeyboardOverlay(v => !v)}>{keyboardOverlay ? 'Hide hovering keyboard' : 'Show hovering keyboard'}</button>
-            {keyboardOverlay && <div className="shortcut-buttons">{'QWERTYUIOPASDFGHJKLZXCVBNM'.split('').map(k => <button key={k} className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_type_text', {text:k.toLowerCase()})}>{k}</button>)}<button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'space'})}>Space</button><button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'backspace'})}>⌫</button></div>}
+            <button className="secondary-button" onClick={toggleKeyboardOverlay}>{keyboardOverlay ? 'Hide hovering keyboard' : 'Show hovering keyboard'}</button>
+            <button className="secondary-button" onClick={toggleKeyboardDwell}>{keyboardDwell ? 'Keyboard dwell select ON (600 ms hover)' : 'Enable keyboard dwell select (600 ms hover)'}</button>
+            <div className="mini-status">Hovering keyboard: {keyboardOverlay ? 'visible on overlay (bottom of screen)' : 'hidden'} · last key: {lastKeyboardKey} · desktop control {desktopArmed ? 'armed' : 'NOT armed — keys will not type'}. Hover a key with either hand marker and pinch to select; the overlay never takes focus, so keys land in the app you were using.</div>
           </div>
           <div className="control-card">
             <div className="control-card-title"><Keyboard size={17}/><b>Keyboard and windows</b></div>
