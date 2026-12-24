@@ -110,7 +110,7 @@ const TOUR_STEPS: { anchor: string; title: string; body: string; check?: string 
   { anchor: 'sensitivity', title: 'Sensitivity and hold duration', body: 'Each gesture has a match threshold that adapts as you use it: confirmed firings make it a little more sensitive, corrections make it stricter. The hold slider sets how long you must hold the pose before it triggers — 0 ms is immediate, longer is deliberate.' },
   { anchor: 'keyboard', title: 'Hovering keyboard', body: 'Show hovering keyboard puts a translucent keyboard at the bottom of your screen — you can see through it while typing. Hover a key with either hand ring and pinch to type into whichever text field is selected. Glide-typing (optional) lets you pinch-drag across letters and release to type the word.', check: 'Keyboard shown' },
   { anchor: 'guards', title: 'Guards and taking back control', body: 'Moving your real mouse pauses hand control immediately. The ASL/video guard pauses gestures so signing or video hands are never treated as input. Emergency Stop (in the arm toolbar) disarms everything at once.' },
-  { anchor: 'readouts', title: 'You are set — where readouts live', body: 'Status lines throughout the app say what is happening: loop/model diagnostics by the camera, pointer and second-hand mode in the hand cursor card, last fired binding and last typed key in their cards, and the message bar here. Restart this tour anytime from Start tour at the top.' },
+  { anchor: 'start-tour', title: 'You are set — finding this tutorial again', body: 'Status lines throughout the app say what is happening: loop/model diagnostics by the camera, pointer and second-hand mode in the hand cursor card, last fired binding and last typed key in their cards. To replay this tutorial anytime, press the Start tour button highlighted here, in the intro at the top of the app under "Your hands are the controller." There is also a Start tour button in the Live diagnostics panel by the camera. The caption beside the button reads: Tutorial: Start tour — replay anytime.' },
 ];
 
 const ENGAGEMENT_CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'] as const;
@@ -292,6 +292,7 @@ export default function App() {
     try { return !localStorage.getItem('mediagesturemate.tourDone.v1'); } catch { return false; }
   });
   const [tourPinchSeen, setTourPinchSeen] = useState(false);
+  const [tourPulse, setTourPulse] = useState(false);
   const [displayHeight, setDisplayHeight] = useState(400);
   const [loopDiagnostics, setLoopDiagnostics] = useState('Loop: not started · frames 0 · last detect: —');
   const frameCountRef = useRef(0);
@@ -503,6 +504,13 @@ export default function App() {
   function endTour(status: 'completed' | 'skipped') {
     persistTour(status, status === 'completed' ? TOUR_STEPS.length - 1 : tourStep);
     setTourOpen(false); setTourOffer(false);
+    // Show where the tutorial lives: scroll to and pulse the Start tour
+    // button once, so it can be found again later.
+    setTourPulse(true);
+    window.setTimeout(() => {
+      document.querySelector('[data-tour="start-tour"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    window.setTimeout(() => setTourPulse(false), 4200);
   }
   useEffect(() => {
     document.querySelectorAll('.tour-spotlight').forEach(el => el.classList.remove('tour-spotlight'));
@@ -1440,7 +1448,7 @@ export default function App() {
       <header className="topbar"><div><span className="eyebrow">WORKSPACE / CAMERA</span><h1>Gesture Studio</h1></div><div className="build-pill">DESKTOP CONTROLS PREVIEW <i/></div></header>
       <section className="intro" data-tour="welcome"><div><h2>Your hands are the controller.</h2><p>Track a hand, map its position to the Windows pointer, and trigger controlled desktop actions after explicit activation.</p></div>
         <div className="tour-launch">
-          <button className="secondary-button" onClick={startTour}>Start tour</button>
+          <button className={`secondary-button${tourPulse ? ' tour-pulse' : ''}`} data-tour="start-tour" onClick={startTour}>Start tour</button><span className="tour-caption">Tutorial: Start tour — replay anytime</span>
           {tourOffer && !tourOpen && consentStage === 'done' && <span className="tour-offer" role="status">New here? Take the guided tour to learn each part by doing it.
             <button className="primary-button" onClick={startTour}>Start tour</button>
             <button className="secondary-button" onClick={() => endTour('skipped')}>Dismiss</button></span>}
@@ -1516,7 +1524,7 @@ export default function App() {
           {!modelReady && <p className="fine-print">First launch downloads the hand-tracking model and runtime. Camera video is processed in this app and is not uploaded or recorded.</p>}
         </div>
         <div className="right-column">
-          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="mini-status">Hand structure: {structureReadout}</div><div className="mini-status">{loopDiagnostics}</div><div className="mini-status">Model: {modelReady ? `ready (${delegateUsed} delegate)` : modelLoading ? 'loading bundled model…' : 'not loaded — start camera'}</div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
+          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div><button className="secondary-button" onClick={startTour}>Start tour</button></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="mini-status">Hand structure: {structureReadout}</div><div className="mini-status">{loopDiagnostics}</div><div className="mini-status">Model: {modelReady ? `ready (${delegateUsed} delegate)` : modelLoading ? 'loading bundled model…' : 'not loaded — start camera'}</div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
           <div className="panel safety-panel"><div className="safety-icon"><ShieldCheck size={19}/></div><div><h3>Execution safeguard</h3><p>Desktop actions are unavailable until you explicitly arm them. Recognition and execution are separate. Emergency Stop disarms all MediaGestureMate actions.</p><span className="safe-label">DEFAULT STATE: DISARMED</span></div></div>
           <div className="panel next-panel"><span className="panel-kicker">SUPPORTED IN THIS BUILD</span><h3>Windows input bridge</h3><p>Pointer positioning, left/right/middle click, bounded scrolling, approved keyboard shortcuts, text entry, window switching, and media keys.</p><div className="progress-line"><i style={{width:'55%'}}/></div><small>UI Automation and drag-and-drop remain future work.</small></div>
         </div>
