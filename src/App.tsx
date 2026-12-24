@@ -283,7 +283,12 @@ export default function App() {
   });
   const keyboardOpacityRef = useRef(keyboardOpacity);
   const [lastKeyboardKey, setLastKeyboardKey] = useState('—');
-  const [tourOpen, setTourOpen] = useState(false);
+  const [tourPaused, setTourPaused] = useState<boolean>(() => {
+    try { const v = JSON.parse(localStorage.getItem('mediagesturemate.tourDone.v1') ?? 'null') as { status?: string } | null; return v?.status === 'paused'; } catch { return false; }
+  });
+  const [tourOpen, setTourOpen] = useState<boolean>(() => {
+    try { const v = JSON.parse(localStorage.getItem('mediagesturemate.tourDone.v1') ?? 'null') as { status?: string } | null; return v?.status === 'paused'; } catch { return false; }
+  });
   const [tourStep, setTourStep] = useState<number>(() => {
     try { const v = JSON.parse(localStorage.getItem('mediagesturemate.tourDone.v1') ?? 'null') as { step?: number } | null;
       return v && typeof v.step === 'number' ? Math.min(TOUR_STEPS.length - 1, Math.max(0, v.step)) : 0; } catch { return 0; }
@@ -494,16 +499,18 @@ export default function App() {
   function startTour() {
     let step = tourStep;
     try { const v = JSON.parse(localStorage.getItem('mediagesturemate.tourDone.v1') ?? 'null') as { status?: string; step?: number } | null;
-      step = v && v.status === 'in-progress' && typeof v.step === 'number' ? Math.min(TOUR_STEPS.length - 1, Math.max(0, v.step)) : 0; } catch { step = 0; }
-    setTourStep(step); setTourOffer(false); setTourOpen(true); persistTour('in-progress', step);
+      step = v && (v.status === 'in-progress' || v.status === 'paused') && typeof v.step === 'number' ? Math.min(TOUR_STEPS.length - 1, Math.max(0, v.step)) : 0; } catch { step = 0; }
+    setTourStep(step); setTourOffer(false); setTourPaused(false); setTourOpen(true); persistTour('in-progress', step);
   }
   function goTourStep(next: number) {
     const clamped = Math.min(TOUR_STEPS.length - 1, Math.max(0, next));
     setTourStep(clamped); persistTour('in-progress', clamped);
   }
+  function pauseTour() { setTourPaused(true); persistTour('paused', tourStep); }
+  function resumeTour() { setTourPaused(false); persistTour('in-progress', tourStep); }
   function endTour(status: 'completed' | 'skipped') {
     persistTour(status, status === 'completed' ? TOUR_STEPS.length - 1 : tourStep);
-    setTourOpen(false); setTourOffer(false);
+    setTourOpen(false); setTourPaused(false); setTourOffer(false);
     // Show where the tutorial lives: scroll to and pulse the Start tour
     // button once, so it can be found again later.
     setTourPulse(true);
@@ -514,11 +521,17 @@ export default function App() {
   }
   useEffect(() => {
     document.querySelectorAll('.tour-spotlight').forEach(el => el.classList.remove('tour-spotlight'));
-    if (!tourOpen) return;
+    if (!tourOpen || tourPaused) return;
     const el = document.querySelector(`[data-tour="${TOUR_STEPS[tourStep].anchor}"]`);
     if (el) { el.classList.add('tour-spotlight'); el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
     return () => { document.querySelectorAll('.tour-spotlight').forEach(node => node.classList.remove('tour-spotlight')); };
-  }, [tourOpen, tourStep]);
+  }, [tourOpen, tourPaused, tourStep]);
+  useEffect(() => {
+    if (!tourOpen || tourPaused) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') endTour('skipped'); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tourOpen, tourPaused, tourStep]);
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     listen<{ key: string; action?: string; via?: string }>('overlay-key', event => {
@@ -1729,23 +1742,26 @@ export default function App() {
         <div className="desktop-message" role="status" data-tour="readouts">{desktopMessage}</div>
         <p className="control-warning">Safety note: this uses documented Windows input simulation. Windows may block input to elevated applications or secure screens. Test first in an unsaved document or a harmless window. This preview does not yet provide full UI Automation, drag-and-drop, system tray, or a global emergency hotkey.</p>
       </section></SectionBoundary>
-      {tourOpen && (() => {
+      {tourOpen && tourPaused && <div className="tour-chip" role="status"><span>Tour paused at step {tourStep + 1} of {TOUR_STEPS.length}</span><button className="primary-button" onClick={resumeTour}>Resume tour</button><button className="secondary-button" aria-label="Exit tour" onClick={() => endTour('skipped')}>✕ Exit</button></div>}
+      {tourOpen && !tourPaused && (() => {
         const step = TOUR_STEPS[tourStep];
         const checks: (boolean | null)[] = [null, cameraOn, confirmedHands.length > 0 || tracking, desktopArmed, pointerFollow, tourPinchSeen, dualPointers, shortcutBindings.length > 0, null, keyboardOverlay, null, null];
         const done = checks[tourStep];
-        return <div className="tour-card" role="dialog" aria-label={`Guided tour step ${tourStep + 1} of ${TOUR_STEPS.length}: ${step.title}`}
-          onKeyDown={e => { if (e.key === 'Escape') endTour('skipped'); }}>
+        return <div className="tour-card" role="dialog" aria-modal="false" aria-label={`Guided tour step ${tourStep + 1} of ${TOUR_STEPS.length}: ${step.title}`}>
+          <button className="tour-close" aria-label="Exit tour" title="Exit tour" onClick={() => endTour('skipped')}>✕</button>
           <div className="panel-kicker">GUIDED TOUR · STEP {tourStep + 1} OF {TOUR_STEPS.length}</div>
           <h3>{step.title}</h3>
           <p>{step.body}</p>
+          <p className="tour-free">You can skip this step, pause, or exit anytime — nothing here is required, and the app keeps working while the tour is open.</p>
           {step.check && <div className={`tour-check ${done ? 'done' : ''}`} role="status">{done ? `✓ Done — ${step.check}` : `Try it: ${step.check} (optional — Next always works)`}</div>}
           <div className="tour-progress" aria-hidden="true"><i style={{ width: `${((tourStep + 1) / TOUR_STEPS.length) * 100}%` }}/></div>
           <div className="tour-actions">
             <button className="secondary-button" disabled={tourStep === 0} onClick={() => goTourStep(tourStep - 1)}>Back</button>
+            <button className="secondary-button" onClick={pauseTour}>Pause tour</button>
             <button className="secondary-button" onClick={() => endTour('skipped')}>Skip tour</button>
             {tourStep < TOUR_STEPS.length - 1
-              ? <button className="primary-button" autoFocus onClick={() => goTourStep(tourStep + 1)}>Next</button>
-              : <button className="primary-button" autoFocus onClick={() => endTour('completed')}>Finish tour</button>}
+              ? <button className="primary-button" onClick={() => goTourStep(tourStep + 1)}>Next</button>
+              : <button className="primary-button" onClick={() => endTour('completed')}>Finish tour</button>}
           </div>
         </div>;
       })()}

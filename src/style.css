@@ -57,3 +57,10 @@
 .tour-caption{color:#71818e;font-size:11px}
 @keyframes tour-pulse{0%,100%{box-shadow:0 0 0 0 rgba(84,210,173,0)}50%{box-shadow:0 0 0 6px rgba(84,210,173,.35),0 0 22px rgba(84,210,173,.45)}}
 .tour-pulse{outline:2px solid #54d2ad;outline-offset:2px;animation:tour-pulse 1.05s ease-in-out 4}
+
+.tour-close{position:absolute;top:8px;right:8px;width:28px;height:28px;border:1px solid #35444f;border-radius:7px;background:#121922;color:#c7d3db;cursor:pointer;font-size:13px;line-height:1}
+.tour-close:hover,.tour-close:focus-visible{outline:2px solid #54d2ad;outline-offset:2px;color:#e6eef3}
+.tour-card{padding-right:44px}
+.tour-free{color:#71818e!important;font-size:11px!important}
+.tour-chip{position:fixed;right:22px;bottom:22px;z-index:60;display:flex;gap:8px;align-items:center;border:1px solid #31584d;border-radius:999px;background:linear-gradient(145deg,#151e28,#121922);padding:8px 10px 8px 14px;box-shadow:0 12px 34px rgba(0,0,0,.5);color:#a7b6c0;font-size:11px}
+.tour-actions{flex-wrap:wrap}
