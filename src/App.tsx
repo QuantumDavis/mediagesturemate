@@ -91,7 +91,7 @@ function mapEngagement(px: number, py: number, quad: EngagementQuad | null): Eng
 function loadEngagementQuad(): EngagementQuad | null {
   try {
     const raw = JSON.parse(localStorage.getItem('mediagesturemate.engagementQuad.v1') ?? 'null') as EngagementQuad | null;
-    if (raw && ['tl','tr','br','bl'].every(k => Number.isFinite((raw as never)[k]?.x) && Number.isFinite((raw as never)[k]?.y))) return raw;
+    if (raw && (['tl','tr','br','bl'] as const).every(k => Number.isFinite(raw[k]?.x) && Number.isFinite(raw[k]?.y))) return raw;
   } catch { /* fall through to default gain */ }
   return null;
 }
