@@ -95,6 +95,24 @@ function loadEngagementQuad(): EngagementQuad | null {
   } catch { /* fall through to default gain */ }
   return null;
 }
+// Guided tour: plain-language steps, each spotlighting a real UI region.
+// Done-states come from live app state only (no simulation); Next is
+// always available so the tour never traps the user.
+const TOUR_STEPS: { anchor: string; title: string; body: string; check?: string }[] = [
+  { anchor: 'welcome', title: 'Welcome to MediaGestureMate', body: 'This app turns your hand movements, seen by your camera, into pointer and keyboard control of Windows. This tour walks through each part in order. You can skip or leave at any time and restart the tour later.' },
+  { anchor: 'camera', title: 'Start the camera', body: 'Nothing tracks until you allow the camera and press Start camera. Processing is local on this PC. Try it now if you like — the tour waits, and Next works either way.', check: 'Camera is on' },
+  { anchor: 'skeleton', title: 'Hand detection and the skeleton', body: 'Hold a hand up to the camera. Green dots are your finger joints (nodes), yellow lines are the bones between them, drawn over your hand. When the tag says HANDS CONFIRMED, the app is confident enough to use that hand.', check: 'Hand detected' },
+  { anchor: 'arm', title: 'Arm desktop control (safety)', body: 'Recognizing gestures and controlling Windows are separate. Nothing is sent to other apps until you press Arm desktop control. Disarm or Emergency Stop ends control instantly.', check: 'Desktop control armed' },
+  { anchor: 'cursor', title: 'Hand cursor and engagement area', body: 'Enable hand cursor and move your palm: the middle of the camera view maps to your whole screen. If corners feel hard to reach, Calibrate engagement area records your own reachable corners and maps those to the full display.', check: 'Hand cursor enabled' },
+  { anchor: 'pinch', title: 'Pinch to click and drag', body: 'Touch thumb tip to index fingertip: a short pinch is a left click, holding the pinch grabs for drag, releasing drops. Enable pinch-click here first (needs camera on and desktop armed).', check: 'Pinch registered' },
+  { anchor: 'dual', title: 'Two hands, two pointers', body: 'Enable dual pointers to see a labeled ring for each hand on a see-through overlay: teal for left, yellow for right. Your first hand drives the real pointer; the second hand interacts on its own (touch where available, otherwise an announced click fallback).', check: 'Dual pointers enabled' },
+  { anchor: 'bindings', title: 'Define gestures, bind shortcuts', body: 'Pick a pose form, capture it with the 15-sample calibration or a still photo, then bind that gesture to an action — a shortcut, click, scroll, or media key. Bindings ship empty; you decide what each gesture does.', check: 'At least one binding saved' },
+  { anchor: 'sensitivity', title: 'Sensitivity and hold duration', body: 'Each gesture has a match threshold that adapts as you use it: confirmed firings make it a little more sensitive, corrections make it stricter. The hold slider sets how long you must hold the pose before it triggers — 0 ms is immediate, longer is deliberate.' },
+  { anchor: 'keyboard', title: 'Hovering keyboard', body: 'Show hovering keyboard puts a translucent keyboard at the bottom of your screen — you can see through it while typing. Hover a key with either hand ring and pinch to type into whichever text field is selected. Glide-typing (optional) lets you pinch-drag across letters and release to type the word.', check: 'Keyboard shown' },
+  { anchor: 'guards', title: 'Guards and taking back control', body: 'Moving your real mouse pauses hand control immediately. The ASL/video guard pauses gestures so signing or video hands are never treated as input. Emergency Stop (in the arm toolbar) disarms everything at once.' },
+  { anchor: 'readouts', title: 'You are set — where readouts live', body: 'Status lines throughout the app say what is happening: loop/model diagnostics by the camera, pointer and second-hand mode in the hand cursor card, last fired binding and last typed key in their cards, and the message bar here. Restart this tour anytime from Start tour at the top.' },
+];
+
 const ENGAGEMENT_CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'] as const;
 
 // Build 28 feature 5: gesture-shortcut bindings. A binding links a defined
@@ -265,6 +283,15 @@ export default function App() {
   });
   const keyboardOpacityRef = useRef(keyboardOpacity);
   const [lastKeyboardKey, setLastKeyboardKey] = useState('—');
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourStep, setTourStep] = useState<number>(() => {
+    try { const v = JSON.parse(localStorage.getItem('mediagesturemate.tourDone.v1') ?? 'null') as { step?: number } | null;
+      return v && typeof v.step === 'number' ? Math.min(TOUR_STEPS.length - 1, Math.max(0, v.step)) : 0; } catch { return 0; }
+  });
+  const [tourOffer, setTourOffer] = useState<boolean>(() => {
+    try { return !localStorage.getItem('mediagesturemate.tourDone.v1'); } catch { return false; }
+  });
+  const [tourPinchSeen, setTourPinchSeen] = useState(false);
   const [displayHeight, setDisplayHeight] = useState(400);
   const [loopDiagnostics, setLoopDiagnostics] = useState('Loop: not started · frames 0 · last detect: —');
   const frameCountRef = useRef(0);
@@ -460,6 +487,30 @@ export default function App() {
     keyboardDwellRef.current = next; setKeyboardDwell(next);
     void emit('overlay-keyboard', keyboardPayload()).catch(() => undefined);
   }
+  function persistTour(status: string, step: number) {
+    try { localStorage.setItem('mediagesturemate.tourDone.v1', JSON.stringify({ status, step, at: Date.now() })); } catch { /* session-only */ }
+  }
+  function startTour() {
+    let step = tourStep;
+    try { const v = JSON.parse(localStorage.getItem('mediagesturemate.tourDone.v1') ?? 'null') as { status?: string; step?: number } | null;
+      step = v && v.status === 'in-progress' && typeof v.step === 'number' ? Math.min(TOUR_STEPS.length - 1, Math.max(0, v.step)) : 0; } catch { step = 0; }
+    setTourStep(step); setTourOffer(false); setTourOpen(true); persistTour('in-progress', step);
+  }
+  function goTourStep(next: number) {
+    const clamped = Math.min(TOUR_STEPS.length - 1, Math.max(0, next));
+    setTourStep(clamped); persistTour('in-progress', clamped);
+  }
+  function endTour(status: 'completed' | 'skipped') {
+    persistTour(status, status === 'completed' ? TOUR_STEPS.length - 1 : tourStep);
+    setTourOpen(false); setTourOffer(false);
+  }
+  useEffect(() => {
+    document.querySelectorAll('.tour-spotlight').forEach(el => el.classList.remove('tour-spotlight'));
+    if (!tourOpen) return;
+    const el = document.querySelector(`[data-tour="${TOUR_STEPS[tourStep].anchor}"]`);
+    if (el) { el.classList.add('tour-spotlight'); el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    return () => { document.querySelectorAll('.tour-spotlight').forEach(node => node.classList.remove('tour-spotlight')); };
+  }, [tourOpen, tourStep]);
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     listen<{ key: string; action?: string; via?: string }>('overlay-key', event => {
@@ -1043,7 +1094,7 @@ export default function App() {
           if (!dragActiveRef.current && now - pinchStartedAt.current >= 550) {
             dragActiveRef.current = true;
             invoke('gesture_drag', { down: true }).catch(error => setDesktopMessage(String(error)));
-            setDesktopMessage('Pinch drag: holding — move to drag, release pinch to drop.');
+            setTourPinchSeen(true); setDesktopMessage('Pinch drag: holding — move to drag, release pinch to drop.');
           }
         } else {
           if (dragActiveRef.current) {
@@ -1054,7 +1105,7 @@ export default function App() {
               && now - lastPinchClick.current >= 850 && !middleOnly && !aslGuardRef.current) {
             lastPinchClick.current = now;
             invoke('gesture_click', { button: 'left', double: false }).catch(error => setDesktopMessage(String(error)));
-            setDesktopMessage('Pinch registered: left click.');
+            setTourPinchSeen(true); setDesktopMessage('Pinch registered: left click.');
           }
           pinchStartedAt.current = null;
           pinchFired.current = false;
@@ -1387,12 +1438,18 @@ export default function App() {
     </aside>
     <main className="main-content">
       <header className="topbar"><div><span className="eyebrow">WORKSPACE / CAMERA</span><h1>Gesture Studio</h1></div><div className="build-pill">DESKTOP CONTROLS PREVIEW <i/></div></header>
-      <section className="intro"><div><h2>Your hands are the controller.</h2><p>Track a hand, map its position to the Windows pointer, and trigger controlled desktop actions after explicit activation.</p></div></section>
+      <section className="intro" data-tour="welcome"><div><h2>Your hands are the controller.</h2><p>Track a hand, map its position to the Windows pointer, and trigger controlled desktop actions after explicit activation.</p></div>
+        <div className="tour-launch">
+          <button className="secondary-button" onClick={startTour}>Start tour</button>
+          {tourOffer && !tourOpen && consentStage === 'done' && <span className="tour-offer" role="status">New here? Take the guided tour to learn each part by doing it.
+            <button className="primary-button" onClick={startTour}>Start tour</button>
+            <button className="secondary-button" onClick={() => endTour('skipped')}>Dismiss</button></span>}
+        </div></section>
       <nav className="mini-status">Interface regions: <a href="#region-input">1 · Input (camera + joint/bone)</a> · <a href="#region-recognition">2 · Recognition (define + train)</a> · <a href="#region-accessibility">3 · Accessibility (desktop control)</a></nav>
       <section className="workspace-grid" id="region-input">
-        <div className="panel camera-panel">
+        <div className="panel camera-panel" data-tour="camera">
           <div className="panel-head"><div><span className="panel-kicker">LIVE INPUT</span><h3>Camera preview</h3></div><div className={`status ${cameraOn ? 'on' : ''}`}><i/>{cameraOn ? 'CAMERA ON' : 'CAMERA OFF'}</div></div>
-          <div className="preview-wrap" style={{ height: displayHeight, resize: 'vertical', overflow: 'hidden', minHeight: 220, maxHeight: 900 }}>
+          <div className="preview-wrap" data-tour="skeleton" style={{ height: displayHeight, resize: 'vertical', overflow: 'hidden', minHeight: 220, maxHeight: 900 }}>
             <video ref={videoRef} className="camera-video" muted playsInline />
             <canvas ref={canvasRef} className="landmark-canvas" />
             {!cameraOn && <div className="preview-empty"><div className="camera-icon"><CameraOff size={27}/></div><b>Camera is paused</b><span>Start the camera to begin local hand tracking.</span></div>}
@@ -1514,7 +1571,7 @@ export default function App() {
       </section></SectionBoundary>
 
 
-      <SectionBoundary name="Gesture shortcuts"><section className="panel gesture-builder-panel" id="region-shortcuts">
+      <SectionBoundary name="Gesture shortcuts"><section className="panel gesture-builder-panel" id="region-shortcuts" data-tour="bindings">
         <div className="panel-head"><div><span className="panel-kicker">DEFINE · BIND · FIRE</span><h3>Gesture shortcut bindings</h3></div><div className="status"><i/>{shortcutBindings.length} BOUND</div></div>
         <p className="control-intro">Define a gesture above (recognition form preset, 15-sample calibration, or still-photo template), then bind it here to one desktop action. Bindings ship empty — nothing is pre-bound. A matched gesture fires its bound action once per recognition, only while desktop control is armed; middle-finger, ASL/video, resting, and physical-mouse guards still apply.</p>
         <div className="gesture-builder-grid">
@@ -1539,7 +1596,7 @@ export default function App() {
             <div className="mini-status">Last fired: {lastFiredBinding?.text ?? 'none yet'}</div>
             {lastFiredBinding && <button className="secondary-button" onClick={() => { adaptSensitivity(lastFiredBinding.gestureId, 'correction'); setDesktopMessage('Correction recorded: that gesture now needs a closer match (threshold raised).'); }}>That firing was wrong — raise its threshold</button>}
           </div>
-          <div className="control-card">
+          <div className="control-card" data-tour="sensitivity">
             <div className="control-card-title"><Activity size={17}/><b>Bindings + adaptive sensitivity</b></div>
             <div className="gesture-library-list">
               {shortcutBindings.length === 0 && <span className="empty-library">No bindings yet. Example of the kind of interactivity: define a flat-palm form, bind it to Home Page — only if you choose to.</span>}
@@ -1591,22 +1648,22 @@ export default function App() {
       <SectionBoundary name="Desktop control + accessibility"><section className="panel desktop-panel" id="region-accessibility">
         <div className="panel-head"><div><span className="panel-kicker">NATIVE WINDOWS ACCESSIBILITY</span><h3>Desktop control</h3></div><div className={`status ${desktopArmed ? 'on' : ''}`}><i/>{desktopArmed ? 'ARMED' : 'DISARMED'}</div></div>
         <p className="control-intro">Arm only when you are ready for MediaGestureMate to affect other Windows applications. Start with manual tests; enable hand-driven pointer and pinch-click separately.</p>
-        <div className="control-toolbar">
+        <div className="control-toolbar" data-tour="arm">
           <button className={desktopArmed ? 'stop-button' : 'primary-button'} onClick={toggleDesktopArm} disabled={appInfo !== null && !appInfo.desktop_control_available}><Power size={15}/>{desktopArmed ? 'Disarm desktop control' : 'Arm desktop control'}</button>
           <button className="emergency-button" onClick={stopDesktopControl}><ShieldAlert size={15}/> Emergency Stop</button>
           <span className={`armed-indicator ${desktopArmed ? 'active' : ''}`}>{desktopArmed ? 'Native input enabled' : 'No desktop input will be sent'}</span>
         </div>
-        <div className={`mouse-break-panel ${physicalMouseBreakActive ? 'triggered' : ''}`}>
+        <div className={`mouse-break-panel ${physicalMouseBreakActive ? 'triggered' : ''}`} data-tour="guards">
           <div><b>Physical mouse takeover</b><p>When enabled, moving or clicking your real mouse immediately pauses gesture-generated pointer and action sequences. Your physical mouse remains usable. This gives you manual control when a calibrated gesture is missed or behaves unexpectedly. It does not guess or execute the missed command for you.</p><label className="toggle-row"><input type="checkbox" checked={physicalMouseBreakEnabled} onChange={event => togglePhysicalMouseBreak(event.target.checked)} /> Enable physical-mouse break</label></div>
           <div className="mouse-break-actions"><span className="mini-status">{physicalMouseBreakActive ? 'MANUAL OVERRIDE ACTIVE · HAND CONTROL PAUSED' : physicalMouseBreakEnabled ? 'MONITORING PHYSICAL MOUSE' : 'PHYSICAL OVERRIDE OFF'}</span><button className="secondary-button" disabled={!physicalMouseBreakActive} onClick={resumeGestureControl}>Resume hand control</button></div>
         </div>
         <div className="control-grid">
-          <div className="control-card">
+          <div className="control-card" data-tour="cursor">
             <div className="mini-status">Region 3 population: hand cursor (dynamic control), pinch click/drag-and-drop, vertical slider gesture, hovering keyboard, media controls, non-aggressive + ASL/video guards, swipe idle-REST.</div><div className="control-card-title"><MousePointer2 size={17}/><b>Hand cursor</b></div>
             <p>Move your palm through the camera preview to move the Windows pointer. Requires a detected hand and 78% handedness confidence.</p>
             <button className="secondary-button" disabled={!cameraOn} onClick={() => { setPointerFollow(v => !v); setPointerStatus(pointerFollow ? 'Hand cursor off.' : desktopArmed ? 'Hand cursor enabled — hold your palm toward the camera.' : 'Hand cursor enabled but desktop control is not armed — arm it to move the Windows pointer.'); }}>{pointerFollow ? 'Pause hand cursor' : 'Enable hand cursor'}</button>
             <div className="mini-status">{pointerStatus}</div>
-            <button className="secondary-button" disabled={!cameraOn} onClick={toggleDualPointers}>{dualPointers ? 'Disable dual pointers (overlay)' : 'Enable dual pointers (overlay)'}</button>
+            <button className="secondary-button" data-tour="dual" disabled={!cameraOn} onClick={toggleDualPointers}>{dualPointers ? 'Disable dual pointers (overlay)' : 'Enable dual pointers (overlay)'}</button>
             <div className="mini-status">Second-hand mode: {secondMode === 'touch' ? 'touch injection' : secondMode === 'fallback' ? 'overlay + click fallback' : 'not yet determined — enable dual pointers, arm, show second hand'}</div>
             <div className="mini-status">{calibStatus}</div>
             {calibCorner === null
@@ -1619,7 +1676,7 @@ export default function App() {
             <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_scroll', {steps:-2})}>Scroll up</button>
             <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_scroll', {steps:2})}>Scroll down</button>
           </div>
-          <div className="control-card">
+          <div className="control-card" data-tour="pinch">
             <div className="control-card-title"><Hand size={17}/><b>Pinch gesture</b></div>
             <p>Hold thumb and index fingertip together for 550 ms to issue one left click. Release before another click can register.</p>
             <button className="secondary-button" disabled={!desktopArmed || !cameraOn} onClick={() => { setPinchClickEnabled(v => !v); pinchStartedAt.current = null; pinchFired.current = false; }}>{pinchClickEnabled ? 'Disable pinch-click' : 'Enable pinch-click'}</button>
@@ -1627,7 +1684,7 @@ export default function App() {
             <div className="mini-status">{sliderReadout}</div>
             <div className="mini-status">Input device: this PC's camera only. Phone/video hands are not interface input.</div>
             <button className="secondary-button" onClick={() => setAslGuard(v => !v)}>{aslGuard ? 'ASL/video guard ON — gestures paused' : 'Enable ASL/video guard'}</button>
-            <button className="secondary-button" onClick={toggleKeyboardOverlay}>{keyboardOverlay ? 'Hide hovering keyboard' : 'Show hovering keyboard'}</button>
+            <button className="secondary-button" data-tour="keyboard" onClick={toggleKeyboardOverlay}>{keyboardOverlay ? 'Hide hovering keyboard' : 'Show hovering keyboard'}</button>
             <button className="secondary-button" onClick={toggleKeyboardDwell}>{keyboardDwell ? 'Keyboard dwell select ON (600 ms hover)' : 'Enable keyboard dwell select (600 ms hover)'}</button>
             <button className="secondary-button" onClick={toggleKeyboardGlide}>{keyboardGlide ? 'Glide-typing ON (pinch-drag letters, release to type)' : 'Enable glide-typing (pinch-drag letters, release to type)'}</button>
             <div className="mini-status">Glide-typing {keyboardGlide ? 'on' : 'off'}: pinch down on a letter key, drag across the word's letters (trail shows on the overlay), release pinch to type the traced letters as one word into the active text field. Literal traced letters only — no dictionary, no autocorrect, no automatic space. While glide is on, pinch does not select single keys and dwell select is disabled; either hand can glide, one glide at a time.</div>
@@ -1661,9 +1718,29 @@ export default function App() {
             </div>
           </div>
         </div>
-        <div className="desktop-message" role="status">{desktopMessage}</div>
+        <div className="desktop-message" role="status" data-tour="readouts">{desktopMessage}</div>
         <p className="control-warning">Safety note: this uses documented Windows input simulation. Windows may block input to elevated applications or secure screens. Test first in an unsaved document or a harmless window. This preview does not yet provide full UI Automation, drag-and-drop, system tray, or a global emergency hotkey.</p>
       </section></SectionBoundary>
+      {tourOpen && (() => {
+        const step = TOUR_STEPS[tourStep];
+        const checks: (boolean | null)[] = [null, cameraOn, confirmedHands.length > 0 || tracking, desktopArmed, pointerFollow, tourPinchSeen, dualPointers, shortcutBindings.length > 0, null, keyboardOverlay, null, null];
+        const done = checks[tourStep];
+        return <div className="tour-card" role="dialog" aria-label={`Guided tour step ${tourStep + 1} of ${TOUR_STEPS.length}: ${step.title}`}
+          onKeyDown={e => { if (e.key === 'Escape') endTour('skipped'); }}>
+          <div className="panel-kicker">GUIDED TOUR · STEP {tourStep + 1} OF {TOUR_STEPS.length}</div>
+          <h3>{step.title}</h3>
+          <p>{step.body}</p>
+          {step.check && <div className={`tour-check ${done ? 'done' : ''}`} role="status">{done ? `✓ Done — ${step.check}` : `Try it: ${step.check} (optional — Next always works)`}</div>}
+          <div className="tour-progress" aria-hidden="true"><i style={{ width: `${((tourStep + 1) / TOUR_STEPS.length) * 100}%` }}/></div>
+          <div className="tour-actions">
+            <button className="secondary-button" disabled={tourStep === 0} onClick={() => goTourStep(tourStep - 1)}>Back</button>
+            <button className="secondary-button" onClick={() => endTour('skipped')}>Skip tour</button>
+            {tourStep < TOUR_STEPS.length - 1
+              ? <button className="primary-button" autoFocus onClick={() => goTourStep(tourStep + 1)}>Next</button>
+              : <button className="primary-button" autoFocus onClick={() => endTour('completed')}>Finish tour</button>}
+          </div>
+        </div>;
+      })()}
       <footer><span>{appInfo?.name ?? 'MediaGestureMate'} v{appInfo?.version ?? '0.2.0'}</span><span>Target: {appInfo?.platform_target ?? 'Windows 10 64-bit'} · {appInfo?.status ?? 'foundation'}</span></footer>
     </main>
   </div>;

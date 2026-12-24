@@ -40,3 +40,17 @@
 .projection-layer{z-index:4}
 .tracking-tag{z-index:5}
 .preview-empty{z-index:2}
+
+/* Guided tour — existing schema/tokens */
+.tour-launch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+.tour-offer{display:inline-flex;align-items:center;gap:8px;border:1px solid #31584d;background:#101a20;border-radius:8px;padding:8px 10px;color:#a9d7c8;font-size:11px}
+.tour-spotlight{outline:2px solid #54d2ad;outline-offset:3px;box-shadow:0 0 0 4px rgba(84,210,173,.18),0 0 24px rgba(84,210,173,.25);border-radius:9px;transition:outline-color .2s}
+.tour-card{position:fixed;right:22px;bottom:22px;z-index:60;width:min(380px,calc(100vw - 44px));border:1px solid #31584d;border-radius:12px;background:linear-gradient(145deg,#151e28,#121922);padding:16px;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.tour-card h3{font:600 14px 'Segoe UI';margin:6px 0 8px;color:#e6eef3}
+.tour-card p{margin:0 0 10px;color:#a7b6c0;font-size:12px;line-height:1.6}
+.tour-check{border:1px dashed #35444f;border-radius:7px;padding:8px 10px;color:#9aa9b5;font-size:11px;margin-bottom:10px}
+.tour-check.done{border-style:solid;border-color:#31584d;color:#6fe0bd;background:#17352e}
+.tour-progress{height:5px;background:#293640;border-radius:8px;overflow:hidden;margin-bottom:12px}
+.tour-progress i{display:block;height:100%;background:#55d2ad;border-radius:8px;transition:width .2s}
+.tour-actions{display:flex;gap:8px;justify-content:flex-end}
+.tour-actions button:focus-visible,.tour-launch button:focus-visible{outline:2px solid #54d2ad;outline-offset:2px}
