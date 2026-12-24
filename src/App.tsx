@@ -251,6 +251,13 @@ export default function App() {
   const keyboardOverlayRef = useRef(false);
   const [keyboardDwell, setKeyboardDwell] = useState(false);
   const keyboardDwellRef = useRef(false);
+  // Glide-typing option (Christian, Dec 23): default OFF, persisted.
+  // Pinch-drag across letter keys, release types the traced letters
+  // literally — no dictionary/autocorrect.
+  const [keyboardGlide, setKeyboardGlide] = useState<boolean>(() => {
+    try { return localStorage.getItem('mediagesturemate.keyboardGlide.v1') === '1'; } catch { return false; }
+  });
+  const keyboardGlideRef = useRef(keyboardGlide);
   // Keyboard-only translucency (Christian, Dec 23): slider 20-90%,
   // default 50%, persisted; sent to overlay in keyboard payload.
   const [keyboardOpacity, setKeyboardOpacity] = useState<number>(() => {
@@ -423,7 +430,7 @@ export default function App() {
     void emit('overlay-keyboard', keyboardPayload()).catch(() => undefined);
   }
   function keyboardPayload() {
-    return { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current, opacity: keyboardOpacityRef.current / 100 };
+    return { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current, opacity: keyboardOpacityRef.current / 100, glide: keyboardGlideRef.current };
   }
   function changeKeyboardOpacity(value: number) {
     const clamped = Math.max(20, Math.min(90, value));
@@ -439,6 +446,15 @@ export default function App() {
       ? 'Hovering keyboard shown on the overlay. Hover a key with either hand and pinch to type into the focused app; desktop control must be armed.'
       : 'Hovering keyboard hidden.');
   }
+  async function toggleKeyboardGlide() {
+    const next = !keyboardGlideRef.current;
+    keyboardGlideRef.current = next; setKeyboardGlide(next);
+    try { localStorage.setItem('mediagesturemate.keyboardGlide.v1', next ? '1' : '0'); } catch { /* storage unavailable */ }
+    void emit('overlay-keyboard', keyboardPayload()).catch(() => undefined);
+    setDesktopMessage(next
+      ? 'Glide-typing on: pinch down on a letter, drag across the letters of the word, release to type it. Literal traced letters only — no dictionary or autocorrect. Single-key pinch and dwell are off while glide is on.'
+      : 'Glide-typing off. Pinch (and dwell, if enabled) select single keys again.');
+  }
   async function toggleKeyboardDwell() {
     const next = !keyboardDwellRef.current;
     keyboardDwellRef.current = next; setKeyboardDwell(next);
@@ -447,7 +463,7 @@ export default function App() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     listen<{ key: string; action?: string; via?: string }>('overlay-key', event => {
-      const { key, action } = event.payload ?? { key: '' };
+      const { key, action, via } = event.payload ?? { key: '' };
       if (!key || !keyboardOverlayRef.current) return;
       if (key === 'Shift') { setLastKeyboardKey('Shift (toggled in overlay)'); return; }
       if (!desktopArmedRef.current) {
@@ -466,7 +482,8 @@ export default function App() {
         const ok = action
           ? await runDesktopAction('desktop_shortcut', { action })
           : await runDesktopAction('desktop_type_text', { text: key });
-        setLastKeyboardKey(ok ? `${key} — sent to active text field` : `${key} — send failed (see message above)`);
+        const shown = via === 'glide' ? `Glided "${key}"` : key;
+        setLastKeyboardKey(ok ? `${shown} — sent to active text field` : `${shown} — send failed (see message above)`);
       })();
     }).then(fn => { unlisten = fn; }).catch(() => undefined);
     return () => { unlisten?.(); };
@@ -1612,6 +1629,8 @@ export default function App() {
             <button className="secondary-button" onClick={() => setAslGuard(v => !v)}>{aslGuard ? 'ASL/video guard ON — gestures paused' : 'Enable ASL/video guard'}</button>
             <button className="secondary-button" onClick={toggleKeyboardOverlay}>{keyboardOverlay ? 'Hide hovering keyboard' : 'Show hovering keyboard'}</button>
             <button className="secondary-button" onClick={toggleKeyboardDwell}>{keyboardDwell ? 'Keyboard dwell select ON (600 ms hover)' : 'Enable keyboard dwell select (600 ms hover)'}</button>
+            <button className="secondary-button" onClick={toggleKeyboardGlide}>{keyboardGlide ? 'Glide-typing ON (pinch-drag letters, release to type)' : 'Enable glide-typing (pinch-drag letters, release to type)'}</button>
+            <div className="mini-status">Glide-typing {keyboardGlide ? 'on' : 'off'}: pinch down on a letter key, drag across the word's letters (trail shows on the overlay), release pinch to type the traced letters as one word into the active text field. Literal traced letters only — no dictionary, no autocorrect, no automatic space. While glide is on, pinch does not select single keys and dwell select is disabled; either hand can glide, one glide at a time.</div>
             <label className="toggle-row">Keyboard opacity {keyboardOpacity}% (translucent — see through it while typing)
               <input type="range" min={20} max={90} step={5} value={keyboardOpacity} onChange={e => changeKeyboardOpacity(Number(e.target.value))} />
             </label>
