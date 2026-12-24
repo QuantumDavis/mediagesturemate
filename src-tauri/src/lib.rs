@@ -238,6 +238,8 @@ fn set_overlay_visible(app: tauri::AppHandle, visible: bool) -> Result<(), Strin
         .ok_or_else(|| "Overlay window is not available in this build.".to_string())?;
     window.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
     window.set_always_on_top(true).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    windows_input::make_overlay_non_activating();
     if visible { window.show().map_err(|e| e.to_string())?; }
     else { window.hide().map_err(|e| e.to_string())?; }
     Ok(())
@@ -577,6 +579,32 @@ mod windows_input {
         }
     }
 
+    /// Hovering keyboard + dual-pointer overlay must never take focus:
+    /// WS_EX_NOACTIVATE keeps the target app focused while keys are
+    /// selected by hand markers; WS_EX_TOOLWINDOW keeps it out of
+    /// Alt-Tab; WS_EX_TRANSPARENT reinforces click-through. Found by its
+    /// unique window title (tauri.conf.json overlay window).
+    pub fn make_overlay_non_activating() {
+        #[link(name = "user32")]
+        extern "system" {
+            fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut c_void;
+            fn GetWindowLongPtrW(window: *mut c_void, index: i32) -> isize;
+            fn SetWindowLongPtrW(window: *mut c_void, index: i32, value: isize) -> isize;
+        }
+        const GWL_EXSTYLE: i32 = -20;
+        const WS_EX_TRANSPARENT: isize = 0x0000_0020;
+        const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+        const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+        unsafe {
+            let title: Vec<u16> = "MediaGestureMate Overlay\0".encode_utf16().collect();
+            let window = FindWindowW(null(), title.as_ptr());
+            if window.is_null() { return; }
+            let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            SetWindowLongPtrW(window, GWL_EXSTYLE,
+                style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT);
+        }
+    }
+
     pub fn second_pointer(x: f64, y: f64, phase: &str) -> Result<String, String> {
         if !x.is_finite() || !y.is_finite() {
             return Err("Second-pointer coordinates must be finite numbers.".to_string());
@@ -677,6 +705,8 @@ pub fn run() {
         .setup(|app| {
             if let Some(overlay) = app.get_webview_window("overlay") {
                 let _ = overlay.set_ignore_cursor_events(true);
+                #[cfg(target_os = "windows")]
+                windows_input::make_overlay_non_activating();
             }
             Ok(())
         })
