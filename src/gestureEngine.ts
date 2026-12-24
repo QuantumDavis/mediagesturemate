@@ -10,7 +10,8 @@ export type ShortcutName =
   | 'alt_tab' | 'copy' | 'paste' | 'select_all' | 'task_view' | 'show_desktop'
   | 'maximize_window' | 'minimize_window' | 'escape' | 'enter' | 'tab'
   | 'space' | 'backspace' | 'volume_up' | 'volume_down' | 'mute'
-  | 'play_pause' | 'next_track' | 'previous_track';
+  | 'play_pause' | 'next_track' | 'previous_track'
+  | 'home_page' | 'browser_back' | 'browser_forward' | 'browser_refresh' | 'home_key';
 
 export type GestureAction =
   | { type: 'click'; button: 'left' | 'right' | 'middle'; double?: boolean }

@@ -26,7 +26,7 @@
    Display schema unchanged: Segoe UI, existing palette. */
 .camera-video{opacity:.75}
 .projection-layer{position:absolute;inset:0;pointer-events:none;opacity:1}
-.operable-range{position:absolute;left:10%;top:10%;width:80%;height:80%;border:1px dashed #31584d;border-radius:9px}
+.operable-range{position:absolute;left:22%;top:22%;width:56%;height:56%;border:1px dashed #31584d;border-radius:9px}
 .projected-cursor{position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border:2px solid #54d2ad;border-radius:50%;background:#54d2ad33;box-shadow:0 0 12px #54d2ad}
 .projected-label{position:absolute;transform:translate(14px,-50%);background:#101a20;border:1px solid #31584d;border-radius:5px;padding:5px 8px;font:600 10px 'Segoe UI';letter-spacing:.4px;color:#a9d7c8;white-space:nowrap}
 
