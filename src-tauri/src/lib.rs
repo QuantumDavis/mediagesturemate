@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{Manager, State};
 use serde::Serialize;
 
 #[derive(Default)]
@@ -228,6 +228,34 @@ fn gesture_type_text(text: String, state: State<'_, ControlState>) -> Result<(),
     { let _ = text; Err("Native desktop control is available only on Windows.".to_string()) }
 }
 
+// Build 28 dual pointers: overlay window visibility + second-hand point of
+// interaction. The overlay window is declared in tauri.conf.json
+// (transparent, fullscreen, always-on-top, skip-taskbar, starts hidden);
+// click-through is enforced natively here and in setup().
+#[tauri::command]
+fn set_overlay_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
+    let window = app.get_webview_window("overlay")
+        .ok_or_else(|| "Overlay window is not available in this build.".to_string())?;
+    window.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
+    window.set_always_on_top(true).map_err(|e| e.to_string())?;
+    if visible { window.show().map_err(|e| e.to_string())?; }
+    else { window.hide().map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
+/// Second-hand interaction. Returns "touch" when Windows touch injection
+/// accepted the contact, "fallback" when touch injection is unavailable on
+/// this machine (frontend then clicks at the overlay marker point and the
+/// UI readout says so — no silent simulation).
+#[tauri::command]
+fn gesture_second_pointer(x: f64, y: f64, phase: String, state: State<'_, ControlState>) -> Result<String, String> {
+    require_gesture_allowed(&state)?;
+    #[cfg(target_os = "windows")]
+    { return windows_input::second_pointer(x, y, &phase); }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = (x, y, phase); Ok("fallback".to_string()) }
+}
+
 #[cfg(target_os = "windows")]
 mod windows_input {
     use std::mem::size_of;
@@ -241,6 +269,7 @@ mod windows_input {
         VK_SPACE, VK_TAB, VK_UP, VK_DOWN, VK_A, VK_C, VK_V,
         VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
         VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+        VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_BROWSER_HOME, VK_BROWSER_REFRESH, VK_HOME,
     };
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
@@ -256,6 +285,7 @@ mod windows_input {
     static MOUSE_HOOK_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct NativePoint { x: i32, y: i32 }
     #[repr(C)]
     struct NativeMsg {
@@ -458,6 +488,12 @@ mod windows_input {
             "play_pause" => vec![key(VK_MEDIA_PLAY_PAUSE, false), key(VK_MEDIA_PLAY_PAUSE, true)],
             "next_track" => vec![key(VK_MEDIA_NEXT_TRACK, false), key(VK_MEDIA_NEXT_TRACK, true)],
             "previous_track" => vec![key(VK_MEDIA_PREV_TRACK, false), key(VK_MEDIA_PREV_TRACK, true)],
+            // Build 28 gesture-shortcut bindings: browser/home keys.
+            "home_page" => vec![key(VK_BROWSER_HOME, false), key(VK_BROWSER_HOME, true)],
+            "browser_back" => vec![key(VK_BROWSER_BACK, false), key(VK_BROWSER_BACK, true)],
+            "browser_forward" => vec![key(VK_BROWSER_FORWARD, false), key(VK_BROWSER_FORWARD, true)],
+            "browser_refresh" => vec![key(VK_BROWSER_REFRESH, false), key(VK_BROWSER_REFRESH, true)],
+            "home_key" => vec![key(VK_HOME, false), key(VK_HOME, true)],
             _ => return Err("Shortcut not in MediaGestureMate's permitted action list.".to_string()),
         };
         send(&events)
@@ -476,6 +512,128 @@ mod windows_input {
             });
         }
         send(&events)
+    }
+
+    // ---- Build 28: second-hand touch injection ----
+    // Raw user32 declarations, same style as the mouse hook above, so no
+    // new crate/feature is needed (windows-sys stays as-is). Coordinates
+    // map onto the primary display via GetSystemMetrics, matching
+    // move_pointer's absolute 0..65535 primary-display mapping.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NativeRect { left: i32, top: i32, right: i32, bottom: i32 }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NativePointerInfo {
+        pointer_type: u32,          // PT_TOUCH = 2
+        pointer_id: u32,
+        frame_id: u32,
+        pointer_flags: u32,         // POINTER_FLAG_*
+        source_device: *mut c_void,
+        hwnd_target: *mut c_void,
+        pt_pixel_location: NativePoint,
+        pt_himetric_location: NativePoint,
+        pt_pixel_location_raw: NativePoint,
+        pt_himetric_location_raw: NativePoint,
+        dw_time: u32,
+        history_count: u32,
+        input_data: i32,
+        dw_key_states: u32,
+        performance_count: u64,
+        button_change_type: u32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NativePointerTouchInfo {
+        pointer_info: NativePointerInfo,
+        touch_flags: u32,           // TOUCH_FLAG_NONE = 0
+        touch_mask: u32,            // TOUCH_MASK_CONTACTAREA = 0x1
+        rc_contact: NativeRect,
+        rc_contact_raw: NativeRect,
+        orientation: u32,
+        pressure: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn InitializeTouchInjection(max_count: u32, mode: u32) -> i32;
+        fn InjectTouchInput(count: u32, contacts: *const NativePointerTouchInfo) -> i32;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    // 0 = uninitialized, 1 = ready, 2 = unavailable (fallback).
+    static TOUCH_INJECTION_STATUS: AtomicU8 = AtomicU8::new(0);
+    const SECOND_POINTER_ID: u32 = 2;
+
+    fn ensure_touch_injection() -> bool {
+        match TOUCH_INJECTION_STATUS.load(Ordering::Acquire) {
+            1 => true,
+            2 => false,
+            _ => {
+                // TOUCH_FEEDBACK_DEFAULT = 1. Fails on machines without a
+                // touch digitizer / injection support -> fallback mode.
+                let ok = unsafe { InitializeTouchInjection(2, 1) } != 0;
+                TOUCH_INJECTION_STATUS.store(if ok { 1 } else { 2 }, Ordering::Release);
+                ok
+            }
+        }
+    }
+
+    pub fn second_pointer(x: f64, y: f64, phase: &str) -> Result<String, String> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err("Second-pointer coordinates must be finite numbers.".to_string());
+        }
+        if !ensure_touch_injection() {
+            return Ok("fallback".to_string());
+        }
+        // POINTER_FLAG_INRANGE 0x2, INCONTACT 0x4, DOWN 0x10000,
+        // UPDATE 0x20000, UP 0x40000.
+        let flags: u32 = match phase {
+            "hover" => 0x0002 | 0x0002_0000,
+            "down" => 0x0002 | 0x0004 | 0x0001_0000,
+            "move" => 0x0002 | 0x0004 | 0x0002_0000,
+            "up" => 0x0002 | 0x0004_0000,
+            _ => return Err("Unknown second-pointer phase. Use hover, down, move, or up.".to_string()),
+        };
+        let (screen_w, screen_h) = unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) }; // SM_CXSCREEN, SM_CYSCREEN
+        if screen_w <= 0 || screen_h <= 0 {
+            TOUCH_INJECTION_STATUS.store(2, Ordering::Release);
+            return Ok("fallback".to_string());
+        }
+        let px = (x.clamp(0.0, 1.0) * (screen_w - 1) as f64).round() as i32;
+        let py = (y.clamp(0.0, 1.0) * (screen_h - 1) as f64).round() as i32;
+        let contact = NativePointerTouchInfo {
+            pointer_info: NativePointerInfo {
+                pointer_type: 2, // PT_TOUCH
+                pointer_id: SECOND_POINTER_ID,
+                frame_id: 0,
+                pointer_flags: flags,
+                source_device: null_mut(),
+                hwnd_target: null_mut(),
+                pt_pixel_location: NativePoint { x: px, y: py },
+                pt_himetric_location: NativePoint { x: 0, y: 0 },
+                pt_pixel_location_raw: NativePoint { x: px, y: py },
+                pt_himetric_location_raw: NativePoint { x: 0, y: 0 },
+                dw_time: 0,
+                history_count: 0,
+                input_data: 0,
+                dw_key_states: 0,
+                performance_count: 0,
+                button_change_type: 0,
+            },
+            touch_flags: 0,
+            touch_mask: 0x0000_0001, // TOUCH_MASK_CONTACTAREA
+            rc_contact: NativeRect { left: px - 2, top: py - 2, right: px + 2, bottom: py + 2 },
+            rc_contact_raw: NativeRect { left: px - 2, top: py - 2, right: px + 2, bottom: py + 2 },
+            orientation: 90,
+            pressure: 512,
+        };
+        let ok = unsafe { InjectTouchInput(1, &contact) } != 0;
+        if ok {
+            Ok("touch".to_string())
+        } else {
+            // Injection broke mid-stream: latch fallback and tell the UI.
+            TOUCH_INJECTION_STATUS.store(2, Ordering::Release);
+            Err("Windows rejected the injected touch contact.".to_string())
+        }
     }
 }
 
@@ -516,6 +674,12 @@ fn exit_app(app: tauri::AppHandle) {
 
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                let _ = overlay.set_ignore_cursor_events(true);
+            }
+            Ok(())
+        })
         .manage(ControlState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -537,7 +701,9 @@ pub fn run() {
             gesture_drag,
             gesture_scroll,
             gesture_shortcut,
-            gesture_type_text
+            gesture_type_text,
+            set_overlay_visible,
+            gesture_second_pointer
         ])
         .run(tauri::generate_context!())
         .expect("error while running MediaGestureMate");
