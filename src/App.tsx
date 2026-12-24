@@ -133,10 +133,22 @@ const BINDING_ACTIONS: { id: string; label: string; action: GestureAction }[] = 
 // training samples lower the EFFECTIVE threshold 0.01 per extra 15 samples,
 // capped at -0.05. Manual slider sets the stored threshold; reset restores
 // 0.82 and clears counts. All persisted per gesture; no unbounded drift.
-type Sensitivity = { threshold: number; successes: number; corrections: number };
+type Sensitivity = { threshold: number; successes: number; corrections: number; holdMs?: number };
 const SENSITIVITY_MIN = 0.65;
 const SENSITIVITY_MAX = 0.95;
 const SENSITIVITY_DEFAULT = 0.82;
+// Build 28 amendment (Dec 23, 2026): gesture-hold duration sensitivity.
+// Per-gesture hold override (ms) stored in the sensitivity record; absent =
+// the definition's own holdMs (850 ms calibrated / 300 ms still-photo), so
+// current behavior is the default. 0 = trigger immediately on first match
+// frame; up to 2000 = pose must match continuously that long before firing.
+const HOLD_MIN_MS = 0;
+const HOLD_MAX_MS = 2000;
+function effectiveHoldMs(definition: GestureDefinition, sensitivity: Record<string, Sensitivity>): number {
+  const stored = sensitivity[definition.id]?.holdMs;
+  const hold = typeof stored === 'number' && Number.isFinite(stored) ? stored : definition.holdMs;
+  return Math.max(HOLD_MIN_MS, Math.min(HOLD_MAX_MS, hold));
+}
 function effectiveThreshold(definition: GestureDefinition, sensitivity: Record<string, Sensitivity>): number {
   const stored = sensitivity[definition.id]?.threshold ?? SENSITIVITY_DEFAULT;
   const extraBlocks = Math.max(0, Math.floor(((definition.sampleCount ?? 15) - 15) / 15));
@@ -302,6 +314,7 @@ export default function App() {
   });
   const sensitivityRef = useRef<Record<string, Sensitivity>>({});
   sensitivityRef.current = sensitivity;
+  const [globalHoldMs, setGlobalHoldMs] = useState(850);
   const desktopArmedRef = useRef(false);
   const pointerFollowRef = useRef(false);
   const pinchClickEnabledRef = useRef(false);
@@ -423,10 +436,10 @@ export default function App() {
     const current = sensitivityRef.current[gestureId]
       ?? { threshold: SENSITIVITY_DEFAULT, successes: 0, corrections: 0 };
     const next: Sensitivity = kind === 'success'
-      ? { threshold: Math.max(SENSITIVITY_MIN, current.threshold - 0.005),
-          successes: current.successes + 1, corrections: current.corrections }
-      : { threshold: Math.min(SENSITIVITY_MAX, current.threshold + 0.02),
-          successes: current.successes, corrections: current.corrections + 1 };
+      ? { ...current, threshold: Math.max(SENSITIVITY_MIN, current.threshold - 0.005),
+          successes: current.successes + 1 }
+      : { ...current, threshold: Math.min(SENSITIVITY_MAX, current.threshold + 0.02),
+          corrections: current.corrections + 1 };
     persistSensitivity({ ...sensitivityRef.current, [gestureId]: next });
   }
   async function executeBinding(binding: ShortcutBinding, gestureName: string) {
@@ -840,7 +853,7 @@ export default function App() {
       }
       const heldFor = now - (activeGestureRef.current?.startedAt ?? now);
       const lastExecutionAt = lastGestureExecution.current[bestGesture.id] ?? Number.NEGATIVE_INFINITY;
-      if (desktopArmedRef.current && !mouseOverrideActiveRef.current && heldFor >= bestGesture.holdMs
+      if (desktopArmedRef.current && !mouseOverrideActiveRef.current && heldFor >= effectiveHoldMs(bestGesture, sensitivityRef.current)
           && firedGestureRef.current !== bestGesture.id && now - lastExecutionAt >= bestGesture.cooldownMs) {
         firedGestureRef.current = bestGesture.id;
         lastGestureExecution.current[bestGesture.id] = now;
@@ -1444,17 +1457,35 @@ export default function App() {
                 </div>;
               })}
             </div>
+            {gestureDefinitions.length > 0 && <div>
+              <div className="mini-status">Gesture-hold duration for all gestures: {globalHoldMs === 0 ? '0 ms — immediate trigger' : `${globalHoldMs} ms hold before trigger`}</div>
+              <input type="range" min={HOLD_MIN_MS} max={HOLD_MAX_MS} step={50} value={globalHoldMs} aria-label="Gesture-hold duration for all gestures" style={{ width: '100%' }}
+                onChange={event => setGlobalHoldMs(Number(event.target.value))} />
+              <button className="secondary-button" onClick={() => {
+                const next = { ...sensitivity };
+                for (const definition of gestureDefinitions) {
+                  const current = next[definition.id] ?? { threshold: SENSITIVITY_DEFAULT, successes: 0, corrections: 0 };
+                  next[definition.id] = { ...current, holdMs: globalHoldMs };
+                }
+                persistSensitivity(next);
+                setDesktopMessage(globalHoldMs === 0 ? 'Hold duration set to immediate (0 ms) for all gestures.' : `Hold duration set to ${globalHoldMs} ms for all gestures.`);
+              }}>Apply hold duration to all gestures</button>
+            </div>}
             {gestureDefinitions.map(definition => {
               const sens = sensitivity[definition.id] ?? { threshold: SENSITIVITY_DEFAULT, successes: 0, corrections: 0 };
               const effective = effectiveThreshold(definition, sensitivity);
+              const hold = effectiveHoldMs(definition, sensitivity);
               return <div key={definition.id}>
-                <div className="mini-status">{definition.name}: threshold {Math.round(sens.threshold * 100)}% · effective {Math.round(effective * 100)}% · {definition.sampleCount ?? 15} samples · {sens.successes} confirmed · {sens.corrections} corrections</div>
+                <div className="mini-status">{definition.name}: threshold {Math.round(sens.threshold * 100)}% · effective {Math.round(effective * 100)}% · {definition.sampleCount ?? 15} samples · {sens.successes} confirmed · {sens.corrections} corrections · hold {hold === 0 ? '0 ms (immediate)' : `${hold} ms`}</div>
                 <input type="range" min={65} max={95} step={1} value={Math.round(sens.threshold * 100)} aria-label={`Sensitivity threshold for ${definition.name}`} style={{ width: '100%' }}
                   onChange={event => persistSensitivity({ ...sensitivity, [definition.id]: { ...sens, threshold: Number(event.target.value) / 100 } })} />
-                <button className="secondary-button" onClick={() => { const next = { ...sensitivity }; delete next[definition.id]; persistSensitivity(next); }}>Reset sensitivity: {definition.name}</button>
+                <div className="mini-status">Hold duration — {definition.name}: {hold === 0 ? 'immediate trigger on first match' : `match continuously for ${hold} ms, then trigger`}</div>
+                <input type="range" min={HOLD_MIN_MS} max={HOLD_MAX_MS} step={50} value={hold} aria-label={`Gesture-hold duration for ${definition.name}`} style={{ width: '100%' }}
+                  onChange={event => persistSensitivity({ ...sensitivity, [definition.id]: { ...sens, holdMs: Number(event.target.value) } })} />
+                <button className="secondary-button" onClick={() => { const next = { ...sensitivity }; delete next[definition.id]; persistSensitivity(next); }}>Reset sensitivity + hold: {definition.name}</button>
               </div>;
             })}
-            <div className="mini-status">Sensitivity learns from use, bounded 65–95%: confirmed firing lowers the threshold slightly, a correction raises it, and each extra 15 training samples lowers the effective threshold (max −5%). Slider overrides the stored value.</div>
+            <div className="mini-status">Sensitivity learns from use, bounded 65–95%: confirmed firing lowers the threshold slightly, a correction raises it, and each extra 15 training samples lowers the effective threshold (max −5%). Slider overrides the stored value. Hold duration: 0 ms triggers immediately on the first match frame; higher values require the pose to match continuously for that long before firing (default is each gesture's built-in hold; reset restores it). Cooldown and guards are unchanged.</div>
           </div>
         </div>
       </section></SectionBoundary>
