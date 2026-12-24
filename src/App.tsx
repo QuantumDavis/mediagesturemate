@@ -251,6 +251,12 @@ export default function App() {
   const keyboardOverlayRef = useRef(false);
   const [keyboardDwell, setKeyboardDwell] = useState(false);
   const keyboardDwellRef = useRef(false);
+  // Keyboard-only translucency (Christian, Dec 23): slider 20-90%,
+  // default 50%, persisted; sent to overlay in keyboard payload.
+  const [keyboardOpacity, setKeyboardOpacity] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('mediagesturemate.keyboardOpacity.v1')); return v >= 20 && v <= 90 ? v : 50; } catch { return 50; }
+  });
+  const keyboardOpacityRef = useRef(keyboardOpacity);
   const [lastKeyboardKey, setLastKeyboardKey] = useState('—');
   const [displayHeight, setDisplayHeight] = useState(400);
   const [loopDiagnostics, setLoopDiagnostics] = useState('Loop: not started · frames 0 · last detect: —');
@@ -414,7 +420,16 @@ export default function App() {
     const visible = dualPointersRef.current || keyboardOverlayRef.current;
     try { await invoke('set_overlay_visible', { visible }); }
     catch (error) { setDesktopMessage(`Overlay window unavailable: ${String(error)}`); }
-    void emit('overlay-keyboard', { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current }).catch(() => undefined);
+    void emit('overlay-keyboard', keyboardPayload()).catch(() => undefined);
+  }
+  function keyboardPayload() {
+    return { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current, opacity: keyboardOpacityRef.current / 100 };
+  }
+  function changeKeyboardOpacity(value: number) {
+    const clamped = Math.max(20, Math.min(90, value));
+    keyboardOpacityRef.current = clamped; setKeyboardOpacity(clamped);
+    try { localStorage.setItem('mediagesturemate.keyboardOpacity.v1', String(clamped)); } catch { /* storage unavailable */ }
+    void emit('overlay-keyboard', keyboardPayload()).catch(() => undefined);
   }
   async function toggleKeyboardOverlay() {
     const next = !keyboardOverlayRef.current;
@@ -427,7 +442,7 @@ export default function App() {
   async function toggleKeyboardDwell() {
     const next = !keyboardDwellRef.current;
     keyboardDwellRef.current = next; setKeyboardDwell(next);
-    void emit('overlay-keyboard', { visible: keyboardOverlayRef.current, dwell: next }).catch(() => undefined);
+    void emit('overlay-keyboard', keyboardPayload()).catch(() => undefined);
   }
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -444,9 +459,15 @@ export default function App() {
         setLastKeyboardKey(`${key} (not typed — guard active)`);
         return;
       }
-      setLastKeyboardKey(key);
-      if (action) void runDesktopAction('desktop_shortcut', { action });
-      else void runDesktopAction('desktop_type_text', { text: key });
+      // Synthetic keystrokes go to the foreground window's focused
+      // text field (SendInput in Rust; overlay is WS_EX_NOACTIVATE).
+      // Only claim "sent" after the invoke actually succeeds.
+      void (async () => {
+        const ok = action
+          ? await runDesktopAction('desktop_shortcut', { action })
+          : await runDesktopAction('desktop_type_text', { text: key });
+        setLastKeyboardKey(ok ? `${key} — sent to active text field` : `${key} — send failed (see message above)`);
+      })();
     }).then(fn => { unlisten = fn; }).catch(() => undefined);
     return () => { unlisten?.(); };
     // runDesktopAction/refs are stable enough for this listener's lifetime.
@@ -740,7 +761,7 @@ export default function App() {
       secondPinchRef.current = null;
       if ((dualPointersRef.current || keyboardOverlayRef.current) && now - lastOverlayEmit.current >= 150) {
         lastOverlayEmit.current = now;
-        void emit('dual-pointers', { markers: [], keyboard: { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current } }).catch(() => undefined);
+        void emit('dual-pointers', { markers: [], keyboard: keyboardPayload() }).catch(() => undefined);
       }
       if (now - lastMetricsUpdate.current >= 150) {
         lastMetricsUpdate.current = now;
@@ -777,7 +798,7 @@ export default function App() {
         return { side: sideLabel(i), x: mapped.x, y: mapped.y, pinch: pinchOf(h),
                  primary: i === activeIndex, resting: handStates[i]?.resting ?? false };
       });
-      void emit('dual-pointers', { markers, keyboard: { visible: keyboardOverlayRef.current, dwell: keyboardDwellRef.current } }).catch(() => undefined);
+      void emit('dual-pointers', { markers, keyboard: keyboardPayload() }).catch(() => undefined);
     }
     // Second hand point-of-interaction. Pinch = touch down/move/up via
     // Rust touch injection; if that is unavailable on this machine the
@@ -1591,7 +1612,10 @@ export default function App() {
             <button className="secondary-button" onClick={() => setAslGuard(v => !v)}>{aslGuard ? 'ASL/video guard ON — gestures paused' : 'Enable ASL/video guard'}</button>
             <button className="secondary-button" onClick={toggleKeyboardOverlay}>{keyboardOverlay ? 'Hide hovering keyboard' : 'Show hovering keyboard'}</button>
             <button className="secondary-button" onClick={toggleKeyboardDwell}>{keyboardDwell ? 'Keyboard dwell select ON (600 ms hover)' : 'Enable keyboard dwell select (600 ms hover)'}</button>
-            <div className="mini-status">Hovering keyboard: {keyboardOverlay ? 'visible on overlay (bottom of screen)' : 'hidden'} · last key: {lastKeyboardKey} · desktop control {desktopArmed ? 'armed' : 'NOT armed — keys will not type'}. Hover a key with either hand marker and pinch to select; the overlay never takes focus, so keys land in the app you were using.</div>
+            <label className="toggle-row">Keyboard opacity {keyboardOpacity}% (translucent — see through it while typing)
+              <input type="range" min={20} max={90} step={5} value={keyboardOpacity} onChange={e => changeKeyboardOpacity(Number(e.target.value))} />
+            </label>
+            <div className="mini-status">Hovering keyboard: {keyboardOverlay ? 'visible on overlay (bottom of screen)' : 'hidden'} · last key: {lastKeyboardKey} · desktop control {desktopArmed ? 'armed' : 'NOT armed — keys will not type'}. Hover a key with either hand marker and pinch to select; the overlay never takes focus, so pressed keys feed whichever text field is actively selected in the foreground app. If no field is focused, keystrokes go to the foreground app generally.</div>
           </div>
           <div className="control-card">
             <div className="control-card-title"><Keyboard size={17}/><b>Keyboard and windows</b></div>

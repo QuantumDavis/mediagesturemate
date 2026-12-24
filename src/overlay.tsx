@@ -18,7 +18,7 @@ type Marker = {
   primary: boolean;    // drives the real Windows pointer
   resting: boolean;
 };
-type KeyboardState = { visible: boolean; dwell: boolean };
+type KeyboardState = { visible: boolean; dwell: boolean; opacity?: number }; // opacity 0.2-0.9, keyboard panel only
 
 const SIDE_COLORS: Record<string, string> = { L: '#4bd6b0', R: '#ffd21f' };
 const DWELL_MS = 600;
@@ -60,7 +60,7 @@ function keyAt(marker: Marker): KeyDef | null {
 
 export default function Overlay() {
   const [markers, setMarkers] = useState<Marker[]>([]);
-  const [keyboard, setKeyboard] = useState<KeyboardState>({ visible: false, dwell: false });
+  const [keyboard, setKeyboard] = useState<KeyboardState>({ visible: false, dwell: false, opacity: 0.5 });
   const [shift, setShift] = useState(false);
   const shiftRef = useRef(false);
   const keyboardRef = useRef(keyboard);
@@ -119,14 +119,19 @@ export default function Overlay() {
     return () => { unlisteners.forEach(fn => fn()); };
   }, []);
 
-  const hovered = new Map<string, string>(); // keyId -> side color
+  const hovered = new Map<string, { color: string; pinch: boolean }>(); // keyId -> hand
   if (keyboard.visible) {
     for (const marker of markers) {
       if (marker.resting) continue;
       const key = keyAt(marker);
-      if (key) hovered.set(key.id, SIDE_COLORS[marker.side] ?? '#9aa9b5');
+      if (key) hovered.set(key.id, { color: SIDE_COLORS[marker.side] ?? '#9aa9b5', pinch: marker.pinch });
     }
   }
+  // Translucent keyboard ONLY (markers unchanged): panel ~45% and keys
+  // ~55% at the 50% default; hover near-opaque, pinch flash full.
+  const kbOpacity = Math.max(0.2, Math.min(0.9, keyboard.opacity ?? 0.5));
+  const panelAlpha = kbOpacity * 0.9;
+  const keyAlpha = Math.min(0.95, kbOpacity * 1.1);
 
   return (
     <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', background: 'transparent' }}>
@@ -136,11 +141,12 @@ export default function Overlay() {
           left: `${KEYBOARD_PANEL.left * 100}%`, top: `${KEYBOARD_PANEL.top * 100}%`,
           width: `${(KEYBOARD_PANEL.right - KEYBOARD_PANEL.left) * 100}%`,
           height: `${(KEYBOARD_PANEL.bottom - KEYBOARD_PANEL.top) * 100}%`,
-          background: 'rgba(18,25,34,0.92)', border: '1px solid #29333d',
-          borderRadius: 10, boxShadow: '0 4px 24px rgba(0,0,0,0.6)',
+          background: `rgba(18,25,34,${panelAlpha})`, border: '1px solid rgba(41,51,61,0.85)',
+          borderRadius: 10, boxShadow: '0 4px 24px rgba(0,0,0,0.35)',
         }}>
           {KEYS.map(key => {
-            const hoverColor = hovered.get(key.id);
+            const hover = hovered.get(key.id);
+            const hoverColor = hover?.color;
             const active = key.id === 'shift' && shift;
             const label = key.text && shift ? key.label.toUpperCase() : key.label;
             return (
@@ -155,8 +161,11 @@ export default function Overlay() {
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                   font: "600 20px 'Segoe UI'",
                   color: hoverColor || active ? '#0c1017' : '#e8eef2',
-                  background: hoverColor ?? (active ? '#54d2ad' : '#151e28'),
-                  border: `1px solid ${hoverColor ?? '#29333d'}`,
+                  textShadow: hoverColor || active ? 'none' : '0 1px 3px rgba(0,0,0,0.95)',
+                  background: hoverColor
+                    ? (hover?.pinch ? hoverColor : `${hoverColor}F2`)
+                    : active ? 'rgba(84,210,173,0.9)' : `rgba(21,30,40,${keyAlpha})`,
+                  border: `1px solid ${hoverColor ?? 'rgba(41,51,61,0.9)'}`,
                 }}>{label}</div>
               </div>
             );
